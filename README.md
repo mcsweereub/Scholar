@@ -5,7 +5,7 @@ about, and Scholar takes you through studying it properly: sharpening the questi
 read, credible sources (research papers first), practical exercises, recall and teaching. See
 [PLAN.md](PLAN.md) for the whole design and the principles behind it.
 
-**Built so far (stages 1–3 of 6):**
+**Built so far (stages 1–4 of 6):**
 
 1. **Ask.** A question, its topic (new or existing, with how well you know it), and three optional
    reflections: why it matters to you, what you already know or believe, what a good answer would let you do.
@@ -33,21 +33,35 @@ read, credible sources (research papers first), practical exercises, recall and 
    day" and the kinds you want). Logging what you did and what happened gets feedback against the check and the
    evidence (verdict, what went well, how your result compares, a next step and a takeaway). Source ids in
    exercises and feedback are checked like the synthesis.
+6. **Recall.** Close the sources and write everything you remember. Claude marks it against the evidence (a
+   score, what you remembered, what you missed, what wasn't quite right, each with its sources) and turns the
+   gaps into **recall cards**. Your writing is saved before marking, so a failed call loses nothing.
+7. **Teach.** Explain it to someone (a curious 12-year-old, a friend who's never heard of it, a sceptical
+   expert, or anyone you name). Claude plays them and asks what they'd ask next, and critiques the explanation:
+   clarity, what worked, what they'd still need, claims stronger than the evidence, jargon, and one tip.
+
+**Review** (sidebar): recall cards come back on a spaced schedule (FSRS-lite in `srs.py`: again / hard / good /
+easy, each button showing when you'd see the card next). Type your answer to really recall it; Claude can check
+it and suggest a rating, but you choose. **Today** (the home page) shows the cards due and the exercises
+planned or in progress. In MyHub, the bell says when reviews are due and when an exercise is planned for today.
 
 Search responses are cached for a week (Settings → Clear cached searches). No personal details are sent to any
 of these services. OpenAlex works without a key on a small shared daily budget; a free key (Settings) gives you
 your own.
 
 Topics hold what you know about the area; questions can have follow-ups (a question tree).
-Next: Recall/Teach with spaced review, Answer, and links to Momentum.
+Next: Answer (your answer vs your prediction, follow-up questions), then links to Momentum.
 
 It runs as a standalone Windows app and plugs into MyHub as a module, with the same hub contract as
 [Covr](../Covr), [Momentum](../Momentum) and the others.
 
 ```
 src/scholar/
-  store.py        SQLite: topics, questions (stages, framing, predictions, research), sources, exercises, settings
-  prompts.py      what Claude is asked (frame, plan, synthesise), the answer schemas, the ground rules
+  store.py        SQLite: topics, questions (stages, framing, predictions, research), sources, exercises,
+                  recall/teach attempts, cards + reviews, notifications, settings
+  srs.py          spaced repetition: the FSRS-4.5 memory model with its default weights, in whole days
+  prompts.py      what Claude is asked (frame, plan, synthesise, exercises, feedback, recall, teach, check),
+                  the answer schemas, the ground rules
   sources/        net.py (HTTP + week-long cache), providers.py (OpenAlex, Europe PMC, Semantic Scholar,
                   arXiv, Crossref, Wikipedia), model.py (evidence tiers, flags, dedupe), search.py (run a plan)
   study.py        gathers the material, calls Claude, stores the result
@@ -57,7 +71,8 @@ src/scholar/
   desktop.py      `scholar-gui`: API on a free port + token, native pywebview window
   hubcontract.py  backend contract helper (copy of TheInformantGUI's; moves to hub-kit later)
 ui/               React + Vite: dist/ (standalone) and dist-module/ (hub module, React external)
-  src/views/      Learn (home), Topic, Question (Frame · Predict · Sources · Do · later stages), Library, Settings
+  src/views/      Today (home), Review, Topic, Question (Frame · Predict · Sources · Do · Recall · Teach),
+                  Library, Settings
 manifest.json     hub contract: how to start the backend and where the module / iframe UI is
 ```
 

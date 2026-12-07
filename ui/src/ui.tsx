@@ -48,8 +48,8 @@ export const STAGES: { key: Stage; label: string; hint: string; ready: boolean }
   { key: "predict", label: "Predict", hint: "Guess before you read", ready: true },
   { key: "research", label: "Sources", hint: "Credible sources and what the evidence says", ready: true },
   { key: "do", label: "Do", hint: "Practical exercises: use what you found", ready: true },
-  { key: "recall", label: "Recall", hint: "Rebuild it from memory", ready: false },
-  { key: "teach", label: "Teach", hint: "Explain it to someone new", ready: false },
+  { key: "recall", label: "Recall", hint: "Rebuild it from memory", ready: true },
+  { key: "teach", label: "Teach", hint: "Explain it to someone new", ready: true },
   { key: "answered", label: "Answer", hint: "Your answer vs your prediction", ready: false },
 ];
 

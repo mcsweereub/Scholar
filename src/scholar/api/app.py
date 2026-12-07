@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import APP_ID, claude, study
+from .. import APP_ID, claude, srs, study
 from .. import settings as paths
 from ..hubcontract import HubGuard, SecurityHeaders
 from ..jobs import Job, JobError, Jobs, QueueFull
@@ -134,6 +134,31 @@ class LogIn(Strict):
     feedback: bool = True  # ask Claude for feedback straight away
 
 
+class AttemptIn(Strict):
+    text: str = Field(min_length=20, max_length=20_000)
+    persona: str = Field(default="", max_length=200)  # teach only: who you're explaining it to
+
+
+class CardIn(Strict):
+    front: str = Field(min_length=3, max_length=500)
+    back: str = Field(min_length=1, max_length=1_000)
+
+
+class CardPatch(Strict):
+    front: str | None = Field(default=None, min_length=3, max_length=500)
+    back: str | None = Field(default=None, min_length=1, max_length=1_000)
+    suspended: bool | None = None
+
+
+class ReviewIn(Strict):
+    rating: int = Field(ge=1, le=4)  # 1 again, 2 hard, 3 good, 4 easy
+    answer: str = Field(default="", max_length=4_000)
+
+
+class CheckIn(Strict):
+    answer: str = Field(min_length=1, max_length=4_000)
+
+
 def _clean(items: list[str], limit: int = 500) -> list[str]:
     out: list[str] = []
     for s in items:
@@ -198,6 +223,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         counts = store.one("SELECT (SELECT COUNT(*) FROM topics) AS topics, (SELECT COUNT(*) FROM questions) AS questions,"
                            " (SELECT COUNT(*) FROM questions WHERE stage = 'answered') AS answered,"
                            " (SELECT COUNT(DISTINCT source_id) FROM question_sources) AS sources") or {}
+        counts["cards"] = store.card_counts(today_fn().isoformat())
         return {"app": APP_ID, "version": version("scholar"), "revision": store.revision(), "today": today_fn().isoformat(),
                 "counts": counts, "jobs": job_runner.active(), "settings": public_settings(s),
                 "model": claude.choose_model(s.get("model")), "hub_model": claude.hub_model()}
@@ -286,7 +312,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         return {"question": q, "topic": store.topic(q["topic_id"]),
                 "parent": store.question(q["parent_id"]) if q["parent_id"] else None,
                 "children": children, "sources": store.question_sources(qid), "exercises": store.exercises(qid),
-                "jobs": job_runner.recent(qid)[:10]}
+                "attempts": store.attempts(qid), "cards": store.cards(qid), "jobs": job_runner.recent(qid)[:10]}
 
     @app.put("/api/questions/{qid}")
     def update_question(qid: int, body: QuestionPatch) -> dict[str, Any]:
@@ -460,6 +486,150 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         if not (e["did"].strip() or e["result"].strip()):
             raise HTTPException(409, "Log what you did first.")
         return feedback_job(e)
+
+    # -- remember: recall, teach, cards, review --------------------------------------------------
+    def attempt_or_404(aid: int) -> dict[str, Any]:
+        a = store.attempt(aid)
+        if not a:
+            raise HTTPException(404, "No such attempt.")
+        return a
+
+    def card_or_404(cid: int) -> dict[str, Any]:
+        c = store.card(cid)
+        if not c:
+            raise HTTPException(404, "No such card.")
+        return c
+
+    def mark_job(a: dict[str, Any]) -> dict[str, Any]:
+        today = today_fn().isoformat()
+
+        def work(job: Job):
+            return study.mark_attempt(store, a["id"], complete_fn, today=today, note=job.note)
+
+        label = "Marking what you remembered" if a["kind"] == "recall" else "Reading your explanation"
+        return submit(a["kind"], label, work, question_id=a["question_id"])
+
+    def new_attempt(qid: int, kind: str, body: AttemptIn) -> dict[str, Any]:
+        q = question_or_404(qid)
+        if not q["synthesis"]:
+            raise HTTPException(409, "Find sources first: your writing is checked against what they say.")
+        if busy(kind, qid):
+            raise HTTPException(409, "Claude is still reading your last one.")
+        persona = body.persona.strip() if kind == "teach" else ""
+        if kind == "teach" and not persona:
+            raise HTTPException(422, "Say who you're explaining it to.")
+        a = store.add_attempt(qid, kind, body.text.strip(), persona)  # saved first: a failed call never loses it
+        return {"attempt": a, **mark_job(a)}
+
+    @app.post("/api/questions/{qid}/recall")
+    def recall(qid: int, body: AttemptIn) -> dict[str, Any]:
+        """What you remember with the sources closed. Claude marks it; the gaps become recall cards."""
+        return new_attempt(qid, "recall", body)
+
+    @app.post("/api/questions/{qid}/teach")
+    def teach(qid: int, body: AttemptIn) -> dict[str, Any]:
+        """Your explanation for a persona (a 12-year-old, a sceptical friend). Claude critiques it."""
+        return new_attempt(qid, "teach", body)
+
+    @app.post("/api/attempts/{aid}/mark")
+    def mark(aid: int) -> dict[str, Any]:
+        a = attempt_or_404(aid)
+        if busy(a["kind"], a["question_id"]):
+            raise HTTPException(409, "Claude is already reading this.")
+        return mark_job(a)
+
+    @app.delete("/api/attempts/{aid}")
+    def delete_attempt(aid: int) -> dict[str, Any]:
+        store.delete_attempt(aid)  # its cards stay: they're yours now
+        return {"ok": True}
+
+    @app.post("/api/questions/{qid}/cards")
+    def add_card(qid: int, body: CardIn) -> dict[str, Any]:
+        question_or_404(qid)
+        [cid] = store.add_cards(qid, [{"front": body.front.strip(), "back": body.back.strip(), "origin": "you"}],
+                                today_fn().isoformat())
+        return {"card": store.card(cid)}
+
+    @app.put("/api/cards/{cid}")
+    def update_card(cid: int, body: CardPatch) -> dict[str, Any]:
+        card_or_404(cid)
+        patch = body.model_dump(exclude_none=True)
+        for k in ("front", "back"):
+            if k in patch:
+                patch[k] = patch[k].strip()
+        return {"card": store.update_card(cid, patch)}
+
+    @app.delete("/api/cards/{cid}")
+    def delete_card(cid: int) -> dict[str, Any]:
+        store.delete_card(cid)
+        return {"ok": True}
+
+    def with_preview(c: dict[str, Any], today: date) -> dict[str, Any]:
+        return {**c, "preview": srs.intervals(c, today)}
+
+    @app.get("/api/review")
+    def review_queue(topic_id: int | None = None, question_id: int | None = None) -> dict[str, Any]:
+        """Cards due today or earlier, each with the days until it's next due for each rating."""
+        today = today_fn()
+        cards = store.due_cards(today.isoformat(), topic_id=topic_id, question_id=question_id)
+        labels: dict[int, dict[str, Any]] = {}
+        for c in cards:
+            if c["question_id"] not in labels:
+                labels[c["question_id"]] = {s["label"]: {"id": s["id"], "title": s["title"], "year": s["year"], "tier": s["tier"]}
+                                            for s in store.question_sources(c["question_id"]) if s.get("label")}
+            c["source_info"] = [{"label": lab, **labels[c["question_id"]][lab]} for lab in c["sources"]
+                                if lab in labels[c["question_id"]]]
+        return {"cards": [with_preview(c, today) for c in cards], "counts": store.card_counts(today.isoformat()),
+                "reviewed_today": store.reviewed_on(today.isoformat())}
+
+    @app.post("/api/cards/{cid}/review")
+    def review_card(cid: int, body: ReviewIn) -> dict[str, Any]:
+        c = card_or_404(cid)
+        today = today_fn()
+        sched = srs.review(c, body.rating, today)
+        return {"card": store.record_review(cid, body.rating, body.answer.strip(), sched), "next_in_days": sched["scheduled_days"]}
+
+    @app.post("/api/cards/{cid}/check")
+    def check_card(cid: int, body: CheckIn) -> dict[str, Any]:
+        """Claude compares your typed answer with the card's; you still choose the rating."""
+        c = card_or_404(cid)
+
+        def work(job: Job):
+            return study.check_card(store, cid, body.answer.strip(), complete_fn, job.note)
+
+        return submit("check", "Checking your answer", work, question_id=c["question_id"])
+
+    # -- today & notifications -------------------------------------------------------------------
+    def planned_exercises(today: str) -> list[dict[str, Any]]:
+        return store.all(
+            "SELECT e.id, e.title, e.kind, e.status, e.planned_for, e.minutes, e.question_id, q.title AS question_title,"
+            " q.text AS question_text FROM exercises e JOIN questions q ON q.id = e.question_id"
+            " WHERE e.status IN ('suggested', 'doing') AND (e.status = 'doing' OR (e.planned_for IS NOT NULL AND e.planned_for <= ?))"
+            " ORDER BY (e.planned_for IS NULL), e.planned_for, e.id LIMIT 30", (today,))
+
+    @app.get("/api/today")
+    def today_view() -> dict[str, Any]:
+        """What to do today: reviews due, exercises planned or in progress."""
+        today = today_fn().isoformat()
+        ex = planned_exercises(today)
+        for e in ex:
+            e["question_title"] = e["question_title"] or e["question_text"]
+        return {"today": today, "cards": store.card_counts(today), "reviewed_today": store.reviewed_on(today), "exercises": ex}
+
+    @app.get("/api/notifications")
+    def notifications(after: int = 0, limit: int = 50) -> dict[str, Any]:
+        """Polled by MyHub every minute (?after=<last id>). Reviews due and exercises planned for today are
+        each announced once a day."""
+        today = today_fn().isoformat()
+        due = store.card_counts(today)["due"]
+        if due:
+            store.notify(f"due:{today}", f"{due} recall card{'s' if due != 1 else ''} to review",
+                         f"About {max(1, round(due * 0.4))} min in Scholar's Review.")
+        for e in planned_exercises(today):
+            if e["planned_for"] == today:
+                store.notify(f"ex:{e['id']}:{today}", f"Planned for today: {e['title']}",
+                             f"{e['minutes']} min" if e["minutes"] else "An exercise in Scholar.")
+        return {"notifications": store.notifications(max(0, after), min(max(limit, 1), 200))}
 
     # -- sources -------------------------------------------------------------------------------
     @app.get("/api/sources")

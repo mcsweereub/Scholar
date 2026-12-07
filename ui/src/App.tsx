@@ -4,10 +4,11 @@ import type { Status, Topic } from "./types";
 import { HomeView } from "./views/HomeView";
 import { LibraryView } from "./views/LibraryView";
 import { QuestionView } from "./views/QuestionView";
+import { ReviewView } from "./views/ReviewView";
 import { SettingsView } from "./views/SettingsView";
 import { TopicView } from "./views/TopicView";
 
-export type View = "home" | "topic" | "question" | "library" | "settings";
+export type View = "home" | "topic" | "question" | "review" | "library" | "settings";
 
 /** Shared across views. `version` bumps whenever data changes (here, or when a background job
  *  finishes, noticed by polling the backend), so every view reloads. */
@@ -25,7 +26,7 @@ const POLL_MS = 3000;
 function parseView(v?: string): { view: View; id: number | null; tab?: string } {
   const m = /^(topic|question):(\d+)(?::(\w+))?$/.exec(v ?? "");
   if (m) return { view: m[1] as View, id: Number(m[2]), tab: m[3] };
-  return { view: v === "settings" || v === "library" ? v : "home", id: null };
+  return { view: v === "settings" || v === "library" || v === "review" ? v : "home", id: null };
 }
 
 export function App({ navigate, initialView }: { navigate?: (appId: string, path: string) => void; initialView?: string }) {
@@ -109,7 +110,11 @@ export function App({ navigate, initialView }: { navigate?: (appId: string, path
         </button>
         <div className="sch-nav-group">
           <button className={view === "home" ? "on" : ""} aria-current={view === "home" ? "page" : undefined} onClick={() => shell.go("home")}>
-            Learn
+            Today
+          </button>
+          <button className={view === "review" ? "on" : ""} aria-current={view === "review" ? "page" : undefined} onClick={() => shell.go("review")}>
+            Review
+            {status && status.counts.cards.due > 0 ? <span className="sch-count sch-push">{status.counts.cards.due}</span> : null}
           </button>
         </div>
         {topics.length > 0 && <div className="sch-nav-section">Topics</div>}
@@ -158,6 +163,7 @@ export function App({ navigate, initialView }: { navigate?: (appId: string, path
             {view === "home" && <HomeView shell={shell} />}
             {view === "topic" && id != null && <TopicView key={id} shell={shell} topicId={id} />}
             {view === "question" && id != null && <QuestionView key={id} shell={shell} questionId={id} initialTab={initial.view === "question" && initial.id === id ? initial.tab : undefined} />}
+            {view === "review" && <ReviewView shell={shell} />}
             {view === "library" && <LibraryView shell={shell} />}
             {view === "settings" && <SettingsView shell={shell} />}
           </>

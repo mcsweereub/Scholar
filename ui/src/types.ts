@@ -91,7 +91,7 @@ export interface Status {
   version: string;
   revision: number;
   today: string;
-  counts: { topics: number; questions: number; answered: number; sources: number };
+  counts: { topics: number; questions: number; answered: number; sources: number; cards: CardCounts };
   jobs: Job[];
   settings: Settings;
   model: string;
@@ -234,4 +234,82 @@ export interface NewExercise {
   minutes?: number | null;
   check_text?: string;
   planned_for?: string | null;
+}
+
+export interface Point {
+  point: string;
+  sources: string[];
+}
+export interface Correction {
+  you_said: string;
+  correction: string;
+  sources: string[];
+}
+export interface RecallMarking {
+  score: number;
+  summary: string;
+  covered: Point[];
+  missed: Point[];
+  wrong: Correction[];
+  card_ids: number[];
+  dropped_citations: number;
+  model?: string;
+}
+export interface TeachCritique {
+  clarity: number;
+  summary: string;
+  worked: string[];
+  gaps: string[];
+  errors: Correction[];
+  jargon: string[];
+  questions: string[];
+  tip: string;
+  card_ids: number[];
+  dropped_citations: number;
+  model?: string;
+}
+export interface Attempt {
+  id: number;
+  question_id: number;
+  kind: "recall" | "teach";
+  persona: string;
+  text: string;
+  marking: RecallMarking | TeachCritique | null;
+  created_at: string;
+}
+export interface Card {
+  id: number;
+  question_id: number;
+  attempt_id: number | null;
+  origin: "recall" | "teach" | "you";
+  front: string;
+  back: string;
+  sources: string[];
+  due: string;
+  stability: number | null;
+  difficulty: number | null;
+  reps: number;
+  lapses: number;
+  last_review: string | null;
+  suspended: boolean;
+  // in the review queue
+  preview?: Record<string, number>;
+  question_title?: string;
+  topic_name?: string;
+  source_info?: { label: string; id: number; title: string; year: number | null; tier: Tier }[];
+}
+export interface CardCounts {
+  total: number;
+  due: number;
+  new: number;
+}
+export interface TodayExercise {
+  id: number;
+  title: string;
+  kind: ExerciseKind;
+  status: ExerciseStatus;
+  planned_for: string | null;
+  minutes: number | null;
+  question_id: number;
+  question_title: string;
 }

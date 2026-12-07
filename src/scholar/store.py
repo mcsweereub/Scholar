@@ -12,6 +12,10 @@
 - exercises: the Do stage. Practical things to try, each with steps and a check (how you'll know you
   were right), based on the question's sources (labels, already checked). Your log of what you did
   and what happened, and Claude's feedback against the check.
+- attempts: Recall (what you remembered, sources closed) and Teach (your explanation to a persona), each
+  with Claude's marking. Saved before marking, so a failed Claude call never loses your writing.
+- cards: recall prompts (front question, back answer from the sources) with FSRS-lite state (srs.py);
+  reviews: one row per review. notifications: what MyHub's bell has been told (one per key).
 
 One connection shared across threads behind a lock (the API is small and local). Every write bumps
 a revision counter; the UI polls it to notice changes made by background jobs.
@@ -130,6 +134,54 @@ CREATE TABLE IF NOT EXISTS exercises (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS exercises_question ON exercises(question_id);
+CREATE TABLE IF NOT EXISTS attempts (
+  id INTEGER PRIMARY KEY,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,                        -- recall | teach
+  persona TEXT NOT NULL DEFAULT '',          -- teach: who you explained it to
+  text TEXT NOT NULL,
+  marking TEXT NOT NULL DEFAULT '',          -- JSON: prompts.RecallMarking / TeachCritique + model ('' = not marked yet)
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS attempts_question ON attempts(question_id);
+CREATE TABLE IF NOT EXISTS cards (
+  id INTEGER PRIMARY KEY,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  attempt_id INTEGER REFERENCES attempts(id) ON DELETE SET NULL,
+  origin TEXT NOT NULL DEFAULT 'recall',     -- recall | teach | you
+  front TEXT NOT NULL,
+  back TEXT NOT NULL,
+  sources TEXT NOT NULL DEFAULT '[]',        -- JSON: [S#] labels of the question's sources
+  due TEXT NOT NULL,                         -- YYYY-MM-DD
+  stability REAL,
+  difficulty REAL,
+  reps INTEGER NOT NULL DEFAULT 0,
+  lapses INTEGER NOT NULL DEFAULT 0,
+  last_review TEXT,
+  suspended INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cards_due ON cards(due);
+CREATE INDEX IF NOT EXISTS cards_question ON cards(question_id);
+CREATE TABLE IF NOT EXISTS reviews (
+  id INTEGER PRIMARY KEY,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  rating INTEGER NOT NULL,                   -- 1 again, 2 hard, 3 good, 4 easy
+  answer TEXT NOT NULL DEFAULT '',
+  elapsed_days INTEGER NOT NULL DEFAULT 0,
+  scheduled_days INTEGER NOT NULL DEFAULT 0,
+  reviewed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reviews_card ON reviews(card_id);
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,                  -- e.g. due:2026-12-07, so each is sent once
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -459,3 +511,115 @@ class Store:
 
     def delete_exercise(self, eid: int) -> None:
         self.write("DELETE FROM exercises WHERE id = ?", (eid,))
+
+    # -- recall & teach attempts ---------------------------------------------------------------
+    @staticmethod
+    def _attempt(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _decode(row, {"marking": None}) if row else None
+
+    def attempts(self, qid: int) -> list[dict[str, Any]]:
+        rows = self.all("SELECT * FROM attempts WHERE question_id = ? ORDER BY id DESC", (qid,))
+        return [self._attempt(r) for r in rows]  # type: ignore[misc]
+
+    def attempt(self, aid: int) -> dict[str, Any] | None:
+        return self._attempt(self.one("SELECT * FROM attempts WHERE id = ?", (aid,)))
+
+    def add_attempt(self, qid: int, kind: str, text: str, persona: str = "") -> dict[str, Any]:
+        if kind not in ("recall", "teach"):
+            raise ValueError(f"unknown attempt kind {kind!r}")
+        t = now()
+        aid = self.write("INSERT INTO attempts(question_id, kind, persona, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                         (qid, kind, persona, text, t, t))
+        return self.attempt(aid) or {}
+
+    def set_marking(self, aid: int, marking: dict[str, Any]) -> None:
+        self._update("attempts", aid, {"marking": json.dumps(marking)})
+
+    def delete_attempt(self, aid: int) -> None:
+        self.write("DELETE FROM attempts WHERE id = ?", (aid,))
+
+    # -- recall cards & review -----------------------------------------------------------------
+    @staticmethod
+    def _card(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not row:
+            return None
+        _decode(row, {"sources": []})
+        row["suspended"] = bool(row["suspended"])
+        return row
+
+    def cards(self, qid: int) -> list[dict[str, Any]]:
+        return [self._card(r) for r in self.all("SELECT * FROM cards WHERE question_id = ? ORDER BY id", (qid,))]  # type: ignore[misc]
+
+    def card(self, cid: int) -> dict[str, Any] | None:
+        return self._card(self.one("SELECT * FROM cards WHERE id = ?", (cid,)))
+
+    def add_cards(self, qid: int, items: list[dict[str, Any]], due: str, attempt_id: int | None = None) -> list[int]:
+        """[{front, back, sources, origin}], due from `due` (new cards are due straight away)."""
+        t = now()
+        ids = []
+        with self.lock:
+            for c in items:
+                cur = self.db.execute(
+                    "INSERT INTO cards(question_id, attempt_id, origin, front, back, sources, due, created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (qid, attempt_id, c.get("origin", "recall"), c["front"], c["back"], json.dumps(c.get("sources") or []), due, t, t))
+                ids.append(int(cur.lastrowid or 0))
+            self.db.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
+            self.db.commit()
+        return ids
+
+    def update_card(self, cid: int, values: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {"front", "back", "suspended", "due", "stability", "difficulty", "reps", "lapses", "last_review"}
+        out = {k: (int(v) if k == "suspended" else v) for k, v in values.items() if k in allowed}
+        self._update("cards", cid, out)
+        return self.card(cid)
+
+    def delete_card(self, cid: int) -> None:
+        self.write("DELETE FROM cards WHERE id = ?", (cid,))
+
+    def record_review(self, cid: int, rating: int, answer: str, sched: dict[str, Any]) -> dict[str, Any] | None:
+        with self.lock:
+            self.db.execute("INSERT INTO reviews(card_id, rating, answer, elapsed_days, scheduled_days, reviewed_at)"
+                            " VALUES (?, ?, ?, ?, ?, ?)",
+                            (cid, rating, answer, sched["elapsed_days"], sched["scheduled_days"], now()))
+            self.update_card(cid, {k: sched[k] for k in ("due", "stability", "difficulty", "reps", "lapses", "last_review")})
+        return self.card(cid)
+
+    def due_cards(self, today: str, *, topic_id: int | None = None, question_id: int | None = None,
+                  limit: int = 100) -> list[dict[str, Any]]:
+        """Cards due today or earlier, oldest due first (new cards last), with their question and topic."""
+        where, params = ["c.due <= ?", "c.suspended = 0"], [today]
+        if topic_id is not None:
+            where.append("q.topic_id = ?")
+            params.append(topic_id)
+        if question_id is not None:
+            where.append("c.question_id = ?")
+            params.append(question_id)
+        rows = self.all("SELECT c.*, q.title AS question_title, q.text AS question_text, t.name AS topic_name FROM cards c"
+                        " JOIN questions q ON q.id = c.question_id JOIN topics t ON t.id = q.topic_id WHERE "
+                        + " AND ".join(where) + " ORDER BY (c.reps = 0), c.due, c.id LIMIT ?", [*params, limit])
+        for r in rows:
+            r["question_title"] = r["question_title"] or r["question_text"]
+        return [self._card(r) for r in rows]  # type: ignore[misc]
+
+    def card_counts(self, today: str) -> dict[str, int]:
+        r = self.one("SELECT COUNT(*) AS total, SUM(CASE WHEN due <= ? AND suspended = 0 THEN 1 ELSE 0 END) AS due,"
+                     " SUM(CASE WHEN due <= ? AND suspended = 0 AND reps = 0 THEN 1 ELSE 0 END) AS new FROM cards",
+                     (today, today)) or {}
+        return {k: int(r.get(k) or 0) for k in ("total", "due", "new")}
+
+    def reviewed_on(self, day: str) -> int:
+        r = self.one("SELECT COUNT(*) AS n FROM reviews WHERE substr(reviewed_at, 1, 10) = ?", (day,))
+        return int(r["n"]) if r else 0
+
+    # -- notifications (read by MyHub) ---------------------------------------------------------
+    def notify(self, key: str, title: str, body: str = "") -> None:
+        """Add a notification once per key."""
+        with self.lock:
+            cur = self.db.execute("INSERT OR IGNORE INTO notifications(key, title, body, created_at) VALUES (?, ?, ?, ?)",
+                                  (key, title, body, now()))
+            if cur.rowcount:
+                self.db.commit()
+
+    def notifications(self, after: int = 0, limit: int = 50) -> list[dict[str, Any]]:
+        return self.all("SELECT id, title, body, created_at FROM notifications WHERE id > ? ORDER BY id LIMIT ?", (after, limit))

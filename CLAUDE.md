@@ -2,8 +2,8 @@
 
 Learning tool: you pick a topic and a question; Scholar sharpens it, has you predict, finds credible sources
 (research papers first) and turns them into practical exercises, recall and teaching. PLAN.md holds the
-design, the principles (from "Teach Yourself Anything So Well It Feels Unfair") and the build order; stages 1-3
-(ask, frame, predict, sources, do) are built. One module of the user's hub (see ../TheInformantGUI/CLAUDE.md for the hub
+design, the principles (from "Teach Yourself Anything So Well It Feels Unfair") and the build order; stages 1-4
+(ask, frame, predict, sources, do, recall, teach, review) are built. One module of the user's hub (see ../TheInformantGUI/CLAUDE.md for the hub
 design: pywebview + React + FastAPI, hub contract v1; MyHub itself is C:\Code\MyHub). It must work both
 standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). Template: ../Covr.
 
@@ -29,6 +29,13 @@ standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). 
 - Exercises (Do) need a synthesis and cite only the question's labels (`study.check_exercise`); feedback text is
   cleaned the same way. Regenerating replaces only Claude's untouched suggestions, never what you started,
   finished, skipped or wrote. A worked solution stays hidden in the UI until the exercise is done.
+- Recall/Teach attempts are saved before Claude marks them (never lose the learner's writing). Marking items and
+  cards whose only sources were invented are dropped (`study._check_items`). A re-mark replaces only that
+  attempt's unreviewed cards; existing card fronts go to Claude so it doesn't repeat them. Claude's check of a
+  typed review answer only suggests a rating: the learner chooses. Scheduling is `srs.py` (FSRS-4.5 defaults,
+  whole days, "again" = due today).
+- Hub notifications: `/api/notifications?after=<id>` (manifest `x-notifications`), one per key per day
+  (`due:<date>`, `ex:<id>:<date>`), created when MyHub polls.
 - External APIs: no personal details (generic User-Agent, no e-mail even where "polite pools" ask for one).
   API keys live in settings, never go back to the UI (`public_settings`), never in cache keys or logs.
   OpenAlex needs no key (shared $0.10/day ≈ 100 searches; free key = $1/day); Semantic Scholar only with a key

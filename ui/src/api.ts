@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { Exercise, ExerciseKind, ExercisePatch, Job, Level, NewExercise, Prediction, Question, Settings, SettingsPatch, Source, Status, SystemInfo, Topic } from "./types";
+import type { Attempt, Card, CardCounts, TodayExercise, Exercise, ExerciseKind, ExercisePatch, Job, Level, NewExercise, Prediction, Question, Settings, SettingsPatch, Source, Status, SystemInfo, Topic } from "./types";
 
 type Query = Record<string, string | number | boolean | null | undefined>;
 
@@ -29,6 +29,8 @@ export interface QuestionDetail {
   children: Question[];
   sources: Source[];
   exercises: Exercise[];
+  attempts: Attempt[];
+  cards: Card[];
   jobs: Job[];
 }
 
@@ -89,6 +91,17 @@ export function createApi(base: string, token?: string) {
     logExercise: (id: number, body: { did: string; result: string; feedback?: boolean }) =>
       call<{ exercise: Exercise; job?: Job }>("POST", `/api/exercises/${id}/log`, body),
     exerciseFeedback: (id: number) => call<JobRes>("POST", `/api/exercises/${id}/feedback`),
+    recall: (id: number, text: string) => call<{ attempt: Attempt; job: Job }>("POST", `/api/questions/${id}/recall`, { text }),
+    teach: (id: number, text: string, persona: string) => call<{ attempt: Attempt; job: Job }>("POST", `/api/questions/${id}/teach`, { text, persona }),
+    markAttempt: (id: number) => call<JobRes>("POST", `/api/attempts/${id}/mark`),
+    deleteAttempt: (id: number) => call<{ ok: boolean }>("DELETE", `/api/attempts/${id}`),
+    addCard: (id: number, c: { front: string; back: string }) => call<{ card: Card }>("POST", `/api/questions/${id}/cards`, c),
+    updateCard: (id: number, c: { front?: string; back?: string; suspended?: boolean }) => call<{ card: Card }>("PUT", `/api/cards/${id}`, c),
+    deleteCard: (id: number) => call<{ ok: boolean }>("DELETE", `/api/cards/${id}`),
+    reviewQueue: (q?: { topic_id?: number; question_id?: number }) => get<{ cards: Card[]; counts: CardCounts; reviewed_today: number }>("/api/review", q),
+    reviewCard: (id: number, rating: number, answer = "") => call<{ card: Card; next_in_days: number }>("POST", `/api/cards/${id}/review`, { rating, answer }),
+    checkCard: (id: number, answer: string) => call<JobRes>("POST", `/api/cards/${id}/check`, { answer }),
+    today: () => get<{ today: string; cards: CardCounts; reviewed_today: number; exercises: TodayExercise[] }>("/api/today"),
     library: (q?: { topic_id?: number; tier?: string; q?: string }) => get<{ sources: Source[] }>("/api/sources", q),
     source: (id: number) => get<{ source: Source; questions: { id: number; title: string; text: string; label: string; topic_name: string }[] }>(`/api/sources/${id}`),
 

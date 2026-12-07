@@ -140,7 +140,7 @@ log, feedback), `attempts` (recall / teach text + Claude's marking), `prompts` (
 2. ✅ **Sources**: OpenAlex, Semantic Scholar, Europe PMC, arXiv and Crossref clients, dedupe, retraction
    check, scoring, the evidence picture with citation checking, the Sources tab and Library.
 3. ✅ **Do**: exercise generation, logging, feedback.
-4. **Remember**: Recall, Teach it, recall prompts, spaced review, the Today page, hub notifications.
+4. ✅ **Remember**: Recall, Teach it, recall prompts, spaced review, the Today page, hub notifications.
 5. **Answer and compounding**: the answer vs prediction, follow-up questions, the question tree.
 6. **Links**: Momentum habit for the plan, optional Tavily web sources, a Claude Code skill.
 

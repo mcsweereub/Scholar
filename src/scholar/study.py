@@ -264,3 +264,102 @@ def feedback(store: Store, eid: int, complete: Complete, note: Callable[[str], N
     fb["at"] = now()
     store.update_exercise(eid, {"feedback": fb})
     return {"question_id": q["id"], "exercise_id": eid}
+
+
+# -- remember: recall, teach, review ---------------------------------------------------------------
+
+MAX_CARDS_PER_ATTEMPT = 8
+
+
+def _check_items(items: list[dict[str, Any]], known: set[str], text_fields: tuple[str, ...]) -> tuple[list[dict[str, Any]], int]:
+    """Keep known source ids; drop an item whose only sources were invented (an unsupported claim)."""
+    out, dropped = [], 0
+    for it in items:
+        ids = [i.strip().upper() for i in it.get("sources") or []]
+        kept = _keep_ids(ids, known)
+        dropped += len(set(ids)) - len(kept)
+        for f in text_fields:
+            before = {i.strip().upper() for m in _CITE_RX.finditer(it.get(f) or "") for i in m.group(1).split(",")}
+            dropped += len({i for i in before if i not in known} - set(ids))
+            it[f] = _clean_citations(it.get(f) or "", known)
+        if ids and not kept:
+            continue
+        it["sources"] = kept
+        out.append(it)
+    return out, dropped
+
+
+def _cards(drafts: list[dict[str, Any]], known: set[str], origin: str) -> tuple[list[dict[str, Any]], int]:
+    cards, dropped = _check_items(drafts, known, ("back",))
+    out = [{"front": c["front"].strip()[:500], "back": c["back"].strip()[:1000], "sources": c["sources"], "origin": origin}
+           for c in cards if c["front"].strip() and c["back"].strip()]
+    return out[:MAX_CARDS_PER_ATTEMPT], dropped
+
+
+def mark_attempt(store: Store, aid: int, complete: Complete, *, today: str,
+                 note: Callable[[str], None] = lambda _m: None) -> dict[str, Any]:
+    """Claude marks a recall or critiques a teach-back; its cards go straight into review (due today)."""
+    a = store.attempt(aid)
+    if not a:
+        raise JobError("That attempt no longer exists.")
+    q = store.question(a["question_id"])
+    if not q:
+        raise JobError("That question no longer exists.")
+    if not q.get("synthesis"):
+        raise JobError("Find sources first: your writing is checked against what they say.")
+    topic = store.topic(q["topic_id"]) or {"name": q["topic_name"], "level": "new"}
+    level = topic.get("level", "new")
+    settings = store.settings()
+    sources = store.question_sources(q["id"])
+    known = {s["label"] for s in sources if s.get("label")}
+    # Cards this attempt made that you haven't reviewed are remade; the rest are ones you already have.
+    have = [c["front"] for c in store.cards(q["id"]) if not (c["attempt_id"] == aid and not c["reps"])][:60]
+    if a["kind"] == "recall":
+        note("Marking what you remembered")
+        res = _call(complete, prompts.recall_system(settings, level),
+                    prompts.recall_user(topic, q, sources, a["text"], store.exercises(q["id"]), have),
+                    prompts.RecallMarking, settings, "recall")
+        m = res.value.model_dump()  # type: ignore[union-attr]
+        m["score"] = max(0, min(100, int(m["score"])))
+        m["covered"], d1 = _check_items(m["covered"], known, ())
+        m["missed"], d2 = _check_items(m["missed"], known, ())
+        m["wrong"], d3 = _check_items(m["wrong"], known, ("correction",))
+        dropped = d1 + d2 + d3
+    else:
+        note("Reading your explanation")
+        res = _call(complete, prompts.teach_system(settings, level),
+                    prompts.teach_user(topic, q, sources, a["text"], a["persona"], have),
+                    prompts.TeachCritique, settings, "teach")
+        m = res.value.model_dump()  # type: ignore[union-attr]
+        m["clarity"] = max(1, min(5, int(m["clarity"])))
+        m["errors"], dropped = _check_items(m["errors"], known, ("correction",))
+    summary_ids = {i.strip().upper() for x in _CITE_RX.finditer(m.get("summary") or "") for i in x.group(1).split(",")}
+    dropped += len(summary_ids - known)
+    m["summary"] = _clean_citations(m.get("summary") or "", known)
+    cards, d = _cards(m.pop("cards"), known, a["kind"])
+    dropped += d
+    # A re-mark replaces the cards this attempt made that you haven't reviewed yet.
+    for c in store.cards(q["id"]):
+        if c["attempt_id"] == aid and not c["reps"]:
+            store.delete_card(c["id"])
+    ids = store.add_cards(q["id"], cards, today, attempt_id=aid)
+    m.update(model=res.model, dropped_citations=dropped, card_ids=ids)
+    store.set_marking(aid, m)
+    order = ("frame", "predict", "research", "do", "recall", "teach")
+    if a["kind"] in order and q["stage"] in order and order.index(q["stage"]) < order.index(a["kind"]):
+        store.update_question(q["id"], {"stage": a["kind"]})
+    return {"question_id": q["id"], "attempt_id": aid, "cards": len(ids), "dropped_citations": dropped}
+
+
+def check_card(store: Store, cid: int, answer: str, complete: Complete,
+               note: Callable[[str], None] = lambda _m: None) -> dict[str, Any]:
+    c = store.card(cid)
+    if not c:
+        raise JobError("That card no longer exists.")
+    settings = store.settings()
+    note("Checking your answer")
+    res = _call(complete, prompts.check_system(settings), prompts.check_user(c, answer), prompts.CardCheck, settings, "check")
+    out = res.value.model_dump()  # type: ignore[union-attr]
+    out["rating"] = max(1, min(4, int(out["rating"])))
+    out["feedback"] = _clean_citations(out["feedback"], set(c["sources"]))
+    return {"card_id": cid, **out}

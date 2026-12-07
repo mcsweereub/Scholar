@@ -16,5 +16,8 @@
   "ui": {
     "module": { "package": "@hub/scholar-ui", "path": "ui/dist-module/scholar-ui.js", "css": "ui/dist-module/scholar-ui.css", "export": "ScholarModule" },
     "iframe": { "path": "/#token={token}" }
+  },
+  "x-notifications": {
+    "path": "/api/notifications"
   }
 }

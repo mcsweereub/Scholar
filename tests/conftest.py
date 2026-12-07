@@ -91,6 +91,28 @@ def sample_feedback() -> prompts.Feedback:
                             next_step="Run a second week.", takeaway="A short nap helped me a little.")
 
 
+def sample_recall() -> prompts.RecallMarking:
+    return prompts.RecallMarking(
+        score=140, summary="Good start [S1]. Fix the nap length [S99].",
+        covered=[prompts.Point(point="Naps help alertness.", sources=["S1"])],
+        missed=[prompts.Point(point="Grogginess after long naps.", sources=["S2"]),
+                prompts.Point(point="An invented idea.", sources=["S42"])],
+        wrong=[prompts.Correction(you_said="Naps are proven", correction="The evidence is limited [S2, S77].", sources=["S2"])],
+        cards=[prompts.CardDraft(front="How long does grogginess last after a long nap?", back="About 30 minutes [S2].",
+                                 sources=["S2"]),
+               prompts.CardDraft(front="An invented card?", back="Made up [S50].", sources=["S50"]),
+               prompts.CardDraft(front="What do short naps do to alertness?", back="Raise it a little [S1].", sources=["S1"])])
+
+
+def sample_teach() -> prompts.TeachCritique:
+    return prompts.TeachCritique(
+        clarity=9, summary="Clear for a child.", worked=["The coffee comparison."], gaps=["What sleep inertia is."],
+        errors=[prompts.Correction(you_said="Any nap helps", correction="Long naps can make you groggy [S2].", sources=["S2"]),
+                prompts.Correction(you_said="X", correction="Invented [S9].", sources=["S9"])],
+        jargon=["sleep inertia"], questions=["Why do I feel worse after a long nap?"], tip="Use one example.",
+        cards=[prompts.CardDraft(front="Why can a long nap leave you groggy?", back="Sleep inertia [S2].", sources=["S2"])])
+
+
 class FakeClaude:
     """Stands in for claude.complete: records each call and returns canned answers by schema."""
 
@@ -112,6 +134,12 @@ class FakeClaude:
             return Result(sample_exercises(), model, None, 1.0)
         if schema is prompts.Feedback:
             return Result(sample_feedback(), model, None, 1.0)
+        if schema is prompts.RecallMarking:
+            return Result(sample_recall(), model, None, 1.0)
+        if schema is prompts.TeachCritique:
+            return Result(sample_teach(), model, None, 1.0)
+        if schema is prompts.CardCheck:
+            return Result(prompts.CardCheck(verdict="partly", feedback="Close [S2, S5].", rating=7), model, None, 1.0)
         raise AssertionError(f"unexpected schema {schema}")
 
 

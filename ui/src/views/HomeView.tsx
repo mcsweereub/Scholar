@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../api";
 import type { Shell } from "../App";
-import type { Question } from "../types";
+import type { CardCounts, Question, TodayExercise } from "../types";
+import { KIND } from "./DoTab";
 import { PageHead, StageBadge, timeAgo } from "../ui";
 import { NewQuestion } from "./NewQuestion";
 
@@ -16,8 +17,10 @@ const PRINCIPLES = [
 export function HomeView({ shell }: { shell: Shell }) {
   const api = useApi();
   const [questions, setQuestions] = useState<Question[]>([]);
+  const [today, setToday] = useState<{ today: string; cards: CardCounts; reviewed_today: number; exercises: TodayExercise[] } | null>(null);
   useEffect(() => {
     api.questions().then((r) => setQuestions(r.questions), () => undefined);
+    api.today().then(setToday, () => undefined);
   }, [api, shell.version]);
 
   const going = questions.filter((q) => q.stage !== "answered");
@@ -25,6 +28,52 @@ export function HomeView({ shell }: { shell: Shell }) {
   return (
     <>
       <PageHead title="What do you want to understand?" sub="Pick something you're genuinely curious about. Scholar helps you study it properly: credible sources, things to do, and practice remembering it." />
+      {today && (today.cards.due > 0 || today.exercises.length > 0 || today.reviewed_today > 0) && (
+        <section className="sch-card sch-today">
+          <h2>Today</h2>
+          <div className="sch-today-grid">
+            <div>
+              <h4>Review</h4>
+              {today.cards.due > 0 ? (
+                <>
+                  <p className="sch-small">
+                    {today.cards.due} recall card{today.cards.due === 1 ? "" : "s"} due
+                    {today.cards.new ? ` (${today.cards.new} new)` : ""}, about {Math.max(1, Math.round(today.cards.due * 0.4))} min.
+                  </p>
+                  <button className="sch-primary" onClick={() => shell.go("review")}>
+                    Start review
+                  </button>
+                </>
+              ) : (
+                <p className="sch-small sch-muted">
+                  {today.reviewed_today > 0 ? `Done: ${today.reviewed_today} reviewed today.` : "Nothing due."}
+                </p>
+              )}
+            </div>
+            <div>
+              <h4>Things to do</h4>
+              {today.exercises.length ? (
+                <ul className="sch-plain-list sch-small">
+                  {today.exercises.slice(0, 6).map((e) => (
+                    <li key={e.id}>
+                      <button className="sch-link-plain sch-today-ex" onClick={() => shell.go("question", e.question_id)}>
+                        <span className={`sch-badge sch-kind-${e.kind}`}>{KIND[e.kind].label}</span> <strong>{e.title}</strong>
+                        <span className={`sch-muted ${e.planned_for && e.planned_for < today.today ? "sch-danger-text" : ""}`}>
+                          {" "}
+                          {e.planned_for === today.today ? "· today" : e.planned_for && e.planned_for < today.today ? `· planned ${e.planned_for}` : "· in progress"}
+                          {e.minutes ? ` · ${e.minutes} min` : ""}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="sch-small sch-muted">Nothing planned. Exercises you start or plan for a day show up here.</p>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
       <div className="sch-grid-2">
         <section className="sch-card">
           <NewQuestion shell={shell} />
