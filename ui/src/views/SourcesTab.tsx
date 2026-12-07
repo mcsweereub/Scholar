@@ -162,6 +162,14 @@ export function SourcesTab({ ctx }: { ctx: QCtx }) {
             </section>
           )}
 
+          <section className="sch-card sch-next">
+            <h2>Put it to work</h2>
+            <p className="sch-small">Reading is the start. Turn these findings into something you do, and check what happens.</p>
+            <button className="sch-primary" onClick={() => ctx.goTab("do")}>
+              {ctx.d.exercises.length ? `Your exercises (${ctx.d.exercises.length})` : "Design exercises"}
+            </button>
+          </section>
+
           <section className="sch-card">
             <h2>Other sources found</h2>
             <p className="sch-muted sch-small">Shortlisted and read by Claude, but not on your reading list.</p>

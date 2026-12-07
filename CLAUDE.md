@@ -2,8 +2,8 @@
 
 Learning tool: you pick a topic and a question; Scholar sharpens it, has you predict, finds credible sources
 (research papers first) and turns them into practical exercises, recall and teaching. PLAN.md holds the
-design, the principles (from "Teach Yourself Anything So Well It Feels Unfair") and the build order; stages 1-2
-(ask, frame, predict, sources) are built. One module of the user's hub (see ../TheInformantGUI/CLAUDE.md for the hub
+design, the principles (from "Teach Yourself Anything So Well It Feels Unfair") and the build order; stages 1-3
+(ask, frame, predict, sources, do) are built. One module of the user's hub (see ../TheInformantGUI/CLAUDE.md for the hub
 design: pywebview + React + FastAPI, hub contract v1; MyHub itself is C:\Code\MyHub). It must work both
 standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). Template: ../Covr.
 
@@ -26,6 +26,9 @@ standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). 
   are dropped). Never let Claude add a source. Retracted / hijacked-journal works never reach Claude; they're
   listed as excluded. Evidence tier (with `tier_by`), flags and citations are shown, never hidden. The
   shortlist reserves each query's top results so contrasting searches always reach Claude.
+- Exercises (Do) need a synthesis and cite only the question's labels (`study.check_exercise`); feedback text is
+  cleaned the same way. Regenerating replaces only Claude's untouched suggestions, never what you started,
+  finished, skipped or wrote. A worked solution stays hidden in the UI until the exercise is done.
 - External APIs: no personal details (generic User-Agent, no e-mail even where "polite pools" ask for one).
   API keys live in settings, never go back to the UI (`public_settings`), never in cache keys or logs.
   OpenAlex needs no key (shared $0.10/day ≈ 100 searches; free key = $1/day); Semantic Scholar only with a key

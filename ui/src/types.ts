@@ -184,3 +184,54 @@ export interface Research {
   checked_updates: number;
   searched_at: string;
 }
+
+export type ExerciseKind = "experiment" | "build" | "observe" | "apply" | "explain" | "claim_check" | "problem";
+export type ExerciseStatus = "suggested" | "doing" | "done" | "skipped";
+
+export interface Feedback {
+  verdict: "met" | "partly" | "not_met" | "unclear";
+  summary: string;
+  went_well: string[];
+  against_evidence: string;
+  next_step: string;
+  takeaway: string;
+  model?: string;
+  at?: string;
+}
+
+export interface Exercise {
+  id: number;
+  question_id: number;
+  position: number;
+  origin: "claude" | "you";
+  kind: ExerciseKind;
+  title: string;
+  why: string;
+  steps: string[];
+  materials: string[];
+  minutes: number | null;
+  difficulty: "easy" | "medium" | "stretch";
+  check_text: string;
+  solution: string;
+  sources: string[];
+  status: ExerciseStatus;
+  planned_for: string | null;
+  did: string;
+  result: string;
+  logged_at: string | null;
+  feedback: Feedback | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ExercisePatch = Partial<Pick<Exercise, "title" | "why" | "steps" | "materials" | "minutes" | "difficulty" | "check_text" | "status">> & { planned_for?: string };
+export interface NewExercise {
+  kind: ExerciseKind;
+  title: string;
+  why?: string;
+  steps: string[];
+  materials?: string[];
+  minutes?: number | null;
+  check_text?: string;
+  planned_for?: string | null;
+}

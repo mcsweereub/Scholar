@@ -5,7 +5,7 @@ about, and Scholar takes you through studying it properly: sharpening the questi
 read, credible sources (research papers first), practical exercises, recall and teaching. See
 [PLAN.md](PLAN.md) for the whole design and the principles behind it.
 
-**Built so far (stages 1–2 of 6):**
+**Built so far (stages 1–3 of 6):**
 
 1. **Ask.** A question, its topic (new or existing, with how well you know it), and three optional
    reflections: why it matters to you, what you already know or believe, what a good answer would let you do.
@@ -25,20 +25,28 @@ read, credible sources (research papers first), practical exercises, recall and 
    type** (systematic review, guideline, trial, observational, review, case report, opinion, preprint),
    **warnings** (retracted, not peer-reviewed, company funding, correction issued, old) and citations per year.
    Wikipedia gives background only and is never used as evidence. The **Library** collects every source.
+5. **Do.** Claude designs 3–6 practical exercises from the findings: *experiment*, *build*, *observe*,
+   *apply*, *explain*, *claim check* or *problem*. Each has steps, what you'll need, time, difficulty, the
+   sources it's based on and a **check**: how you'll know what it showed, including what one person's result
+   can't settle. Problems and claim checks keep a worked answer hidden until you've tried. You can start, plan
+   for a day, skip, edit or remove each one, write your own, or ask for more (with wishes such as "15 minutes a
+   day" and the kinds you want). Logging what you did and what happened gets feedback against the check and the
+   evidence (verdict, what went well, how your result compares, a next step and a takeaway). Source ids in
+   exercises and feedback are checked like the synthesis.
 
 Search responses are cached for a week (Settings → Clear cached searches). No personal details are sent to any
 of these services. OpenAlex works without a key on a small shared daily budget; a free key (Settings) gives you
 your own.
 
 Topics hold what you know about the area; questions can have follow-ups (a question tree).
-Next: Do (practical exercises, stage 3), then Recall/Teach with spaced review, Answer, and links to Momentum.
+Next: Recall/Teach with spaced review, Answer, and links to Momentum.
 
 It runs as a standalone Windows app and plugs into MyHub as a module, with the same hub contract as
 [Covr](../Covr), [Momentum](../Momentum) and the others.
 
 ```
 src/scholar/
-  store.py        SQLite: topics, questions (stages, framing, predictions, research), sources, settings
+  store.py        SQLite: topics, questions (stages, framing, predictions, research), sources, exercises, settings
   prompts.py      what Claude is asked (frame, plan, synthesise), the answer schemas, the ground rules
   sources/        net.py (HTTP + week-long cache), providers.py (OpenAlex, Europe PMC, Semantic Scholar,
                   arXiv, Crossref, Wikipedia), model.py (evidence tiers, flags, dedupe), search.py (run a plan)
@@ -49,7 +57,7 @@ src/scholar/
   desktop.py      `scholar-gui`: API on a free port + token, native pywebview window
   hubcontract.py  backend contract helper (copy of TheInformantGUI's; moves to hub-kit later)
 ui/               React + Vite: dist/ (standalone) and dist-module/ (hub module, React external)
-  src/views/      Learn (home), Topic, Question (Frame · Predict · Sources · later stages), Library, Settings
+  src/views/      Learn (home), Topic, Question (Frame · Predict · Sources · Do · later stages), Library, Settings
 manifest.json     hub contract: how to start the backend and where the module / iframe UI is
 ```
 

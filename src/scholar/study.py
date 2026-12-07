@@ -182,3 +182,85 @@ def research(store: Store, qid: int, complete: Complete, fetcher: Fetcher, *, th
     store.update_question(qid, {"research": report, "synthesis": syn,
                                 **({"stage": "research"} if q["stage"] in ("frame", "predict") else {})})
     return {"question_id": qid, "sources": len(sent), "dropped_citations": dropped}
+
+
+# -- exercises (Do) --------------------------------------------------------------------------------
+
+MAX_EXERCISES = 30  # per question, so "suggest more" can't grow without end
+
+
+def check_exercise(ex: dict[str, Any], known: set[str]) -> tuple[dict[str, Any], int]:
+    """Keep only source ids Claude was sent, in the list and in the text; returns the number dropped."""
+    ids = [i.strip().upper() for i in ex.get("sources") or []]
+    cited = {i.strip().upper() for f in ("why", "check", "solution") for m in _CITE_RX.finditer(ex.get(f) or "")
+             for i in m.group(1).split(",")}
+    dropped = len({i for i in set(ids) | cited if i not in known})
+    ex["sources"] = _keep_ids(ids, known)
+    for f in ("why", "check", "solution"):
+        ex[f] = _clean_citations(ex.get(f) or "", known)
+    return ex, dropped
+
+
+def exercises(store: Store, qid: int, complete: Complete, *, wishes: str = "", kinds: list[str] | None = None,
+              count: int = 4, replace: bool = True, note: Callable[[str], None] = lambda _m: None) -> dict[str, Any]:
+    q = store.question(qid)
+    if not q:
+        raise JobError("That question no longer exists.")
+    if not q.get("synthesis"):
+        raise JobError("Find sources first: exercises are built from what they say.")
+    topic = store.topic(q["topic_id"]) or {"name": q["topic_name"], "level": "new"}
+    settings = store.settings()
+    sources = store.question_sources(qid)
+    existing = store.exercises(qid)
+    keep = [e for e in existing if not (replace and e["status"] == "suggested" and e["origin"] == "claude")]
+    count = max(1, min(count, MAX_EXERCISES - len(keep)))
+    if len(keep) >= MAX_EXERCISES:
+        raise JobError(f"This question already has {len(keep)} exercises. Remove some first.")
+
+    note("Designing exercises")
+    res = _call(complete, prompts.exercise_system(settings, topic.get("level", "new")),
+                prompts.exercise_user(topic, q, sources, keep, wishes, kinds or [], count),
+                prompts.ExerciseSet, settings, "exercises")
+    known = {s["label"] for s in sources if s.get("label")}
+    items, dropped = [], 0
+    for ex in res.value.model_dump()["exercises"][:count]:  # type: ignore[union-attr]
+        ex, d = check_exercise(ex, known)
+        dropped += d
+        steps = [s.strip() for s in ex["steps"] if s.strip()]
+        if not ex["title"].strip() or not steps:
+            continue
+        items.append({"origin": "claude", "kind": ex["kind"], "title": ex["title"].strip()[:200], "why": ex["why"],
+                      "steps": steps[:12], "materials": [m.strip() for m in ex["materials"] if m.strip()][:12],
+                      "minutes": max(1, min(int(ex["minutes"] or 10), 600)), "difficulty": ex["difficulty"],
+                      "check_text": ex["check"], "solution": ex["solution"], "sources": ex["sources"]})
+    if not items:
+        raise JobError("Claude didn't suggest any usable exercises. Try again.")
+    ids = store.add_exercises(qid, items, replace_suggested=replace)
+    if q["stage"] in ("frame", "predict", "research"):
+        store.update_question(qid, {"stage": "do"})
+    return {"question_id": qid, "exercises": ids, "dropped_citations": dropped}
+
+
+def feedback(store: Store, eid: int, complete: Complete, note: Callable[[str], None] = lambda _m: None) -> dict[str, Any]:
+    ex = store.exercise(eid)
+    if not ex:
+        raise JobError("That exercise no longer exists.")
+    q = store.question(ex["question_id"])
+    if not q:
+        raise JobError("That question no longer exists.")
+    if not (ex["did"].strip() or ex["result"].strip()):
+        raise JobError("Write what you did and what happened first.")
+    topic = store.topic(q["topic_id"]) or {"name": q["topic_name"], "level": "new"}
+    settings = store.settings()
+    sources = store.question_sources(q["id"])
+    note("Reading your log")
+    res = _call(complete, prompts.feedback_system(settings, topic.get("level", "new")),
+                prompts.feedback_user(topic, q, ex, sources), prompts.Feedback, settings, "feedback")
+    known = {s["label"] for s in sources if s.get("label")}
+    fb = res.value.model_dump()  # type: ignore[union-attr]
+    for f in ("summary", "against_evidence", "next_step", "takeaway"):
+        fb[f] = _clean_citations(fb.get(f) or "", known)
+    fb["model"] = res.model
+    fb["at"] = now()
+    store.update_exercise(eid, {"feedback": fb})
+    return {"question_id": q["id"], "exercise_id": eid}

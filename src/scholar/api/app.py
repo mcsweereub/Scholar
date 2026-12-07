@@ -22,6 +22,10 @@ from ..sources.net import Fetcher
 from ..store import SECRET_SETTINGS, Store, now
 
 Level = Literal["new", "some", "solid"]
+Kind = Literal["experiment", "build", "observe", "apply", "explain", "claim_check", "problem"]  # store.EXERCISE_KINDS
+Status = Literal["suggested", "doing", "done", "skipped"]
+Difficulty = Literal["easy", "medium", "stretch"]
+DATE_RX = r"^\d{4}-\d{2}-\d{2}$"
 
 
 class Strict(BaseModel):
@@ -91,6 +95,43 @@ class PredictionsIn(Strict):
     predictions: list[PredictionIn] = Field(default_factory=list, max_length=8)
     overall_guess: str = Field(default="", max_length=4_000)
     overall_confidence: int | None = Field(default=None, ge=50, le=100)
+
+
+class GenerateIn(Strict):
+    wishes: str = Field(default="", max_length=1_000)  # "no garden", "15 minutes a day", "something with code"
+    kinds: list[Kind] = Field(default_factory=list, max_length=7)
+    count: int = Field(default=4, ge=1, le=6)
+    replace: bool = True  # replace Claude's suggestions you haven't started
+
+
+class ExerciseIn(Strict):
+    """An exercise you write yourself."""
+    kind: Kind
+    title: str = Field(min_length=3, max_length=200)
+    why: str = Field(default="", max_length=2_000)
+    steps: list[str] = Field(min_length=1, max_length=12)
+    materials: list[str] = Field(default_factory=list, max_length=12)
+    minutes: int | None = Field(default=None, ge=1, le=600)
+    check_text: str = Field(default="", max_length=2_000)
+    planned_for: str | None = Field(default=None, pattern=DATE_RX)
+
+
+class ExercisePatch(Strict):
+    title: str | None = Field(default=None, min_length=3, max_length=200)
+    why: str | None = Field(default=None, max_length=2_000)
+    steps: list[str] | None = Field(default=None, min_length=1, max_length=12)
+    materials: list[str] | None = Field(default=None, max_length=12)
+    minutes: int | None = Field(default=None, ge=1, le=600)
+    difficulty: Difficulty | None = None
+    check_text: str | None = Field(default=None, max_length=2_000)
+    status: Status | None = None
+    planned_for: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")  # "" clears it
+
+
+class LogIn(Strict):
+    did: str = Field(default="", max_length=6_000)
+    result: str = Field(default="", max_length=6_000)
+    feedback: bool = True  # ask Claude for feedback straight away
 
 
 def _clean(items: list[str], limit: int = 500) -> list[str]:
@@ -244,7 +285,8 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         children = [c for c in store.questions(q["topic_id"]) if c["parent_id"] == qid]
         return {"question": q, "topic": store.topic(q["topic_id"]),
                 "parent": store.question(q["parent_id"]) if q["parent_id"] else None,
-                "children": children, "sources": store.question_sources(qid), "jobs": job_runner.recent(qid)[:10]}
+                "children": children, "sources": store.question_sources(qid), "exercises": store.exercises(qid),
+                "jobs": job_runner.recent(qid)[:10]}
 
     @app.put("/api/questions/{qid}")
     def update_question(qid: int, body: QuestionPatch) -> dict[str, Any]:
@@ -330,6 +372,94 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
                 raise JobError(f"The search failed: {e.__class__.__name__}: {e}") from e
 
         return submit("research", "Finding sources", work, lane="research", question_id=qid)
+
+    # -- exercises (Do) ------------------------------------------------------------------------
+    def exercise_or_404(eid: int) -> dict[str, Any]:
+        e = store.exercise(eid)
+        if not e:
+            raise HTTPException(404, "No such exercise.")
+        return e
+
+    def busy(kind: str, question_id: int) -> bool:
+        return any(j["question_id"] == question_id and j["kind"] == kind for j in job_runner.active())
+
+    @app.post("/api/questions/{qid}/exercises/generate")
+    def generate_exercises(qid: int, body: GenerateIn) -> dict[str, Any]:
+        """Claude designs practical exercises from what the sources found."""
+        q = question_or_404(qid)
+        if not q["synthesis"]:
+            raise HTTPException(409, "Find sources first: exercises are built from what they say.")
+        if busy("exercises", qid):
+            raise HTTPException(409, "Already designing exercises for this question.")
+
+        def work(job: Job):
+            return study.exercises(store, qid, complete_fn, wishes=body.wishes, kinds=list(body.kinds), count=body.count,
+                                   replace=body.replace, note=job.note)
+
+        return submit("exercises", "Designing exercises", work, question_id=qid)
+
+    @app.post("/api/questions/{qid}/exercises")
+    def add_exercise(qid: int, body: ExerciseIn) -> dict[str, Any]:
+        q = question_or_404(qid)
+        if len(store.exercises(qid)) >= study.MAX_EXERCISES:
+            raise HTTPException(409, "This question has as many exercises as it can hold. Remove some first.")
+        values = body.model_dump()
+        values.update(origin="you", status="doing", difficulty="medium", title=body.title.strip(), why=body.why.strip(),
+                      check_text=body.check_text.strip(), steps=_clean(body.steps, 1_000),
+                      materials=_clean(body.materials, 1_000))
+        if not values["steps"]:
+            raise HTTPException(422, "Write at least one step.")
+        [eid] = store.add_exercises(qid, [values])
+        if q["stage"] in ("frame", "predict", "research"):
+            store.update_question(qid, {"stage": "do"})
+        return {"exercise": store.exercise(eid)}
+
+    @app.put("/api/exercises/{eid}")
+    def update_exercise(eid: int, body: ExercisePatch) -> dict[str, Any]:
+        exercise_or_404(eid)
+        patch = body.model_dump(exclude_none=True)
+        for k in ("title", "why", "check_text"):
+            if k in patch:
+                patch[k] = patch[k].strip()
+        for k in ("steps", "materials"):
+            if k in patch:
+                patch[k] = _clean(patch[k], 1_000)
+        if "steps" in patch and not patch["steps"]:
+            raise HTTPException(422, "Write at least one step.")
+        if patch.get("planned_for") == "":
+            patch["planned_for"] = None
+        return {"exercise": store.update_exercise(eid, patch)}
+
+    @app.delete("/api/exercises/{eid}")
+    def delete_exercise(eid: int) -> dict[str, Any]:
+        store.delete_exercise(eid)
+        return {"ok": True}
+
+    def feedback_job(e: dict[str, Any]) -> dict[str, Any]:
+        def work(job: Job):
+            return study.feedback(store, e["id"], complete_fn, job.note)
+
+        return submit("feedback", "Reading what you did", work, question_id=e["question_id"])
+
+    @app.post("/api/exercises/{eid}/log")
+    def log_exercise(eid: int, body: LogIn) -> dict[str, Any]:
+        """What you did and what happened. Marks the exercise done; Claude's feedback follows as a job."""
+        exercise_or_404(eid)
+        did, result = body.did.strip(), body.result.strip()
+        if not (did or result):
+            raise HTTPException(422, "Write what you did or what happened.")
+        e = store.update_exercise(eid, {"did": did, "result": result, "status": "done", "logged_at": now(), "feedback": None})
+        out: dict[str, Any] = {"exercise": e}
+        if body.feedback and e:
+            out.update(feedback_job(e))
+        return out
+
+    @app.post("/api/exercises/{eid}/feedback")
+    def exercise_feedback(eid: int) -> dict[str, Any]:
+        e = exercise_or_404(eid)
+        if not (e["did"].strip() or e["result"].strip()):
+            raise HTTPException(409, "Log what you did first.")
+        return feedback_job(e)
 
     # -- sources -------------------------------------------------------------------------------
     @app.get("/api/sources")

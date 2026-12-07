@@ -4,6 +4,7 @@ import type { Shell } from "../App";
 import type { Job, Stage } from "../types";
 import { ErrorNote, STAGES, stageIndex, timeAgo } from "../ui";
 import { FrameTab } from "./FrameTab";
+import { DoTab } from "./DoTab";
 import { PredictTab } from "./PredictTab";
 import { SourcesTab } from "./SourcesTab";
 
@@ -19,7 +20,7 @@ export interface QCtx {
 export function QuestionView({ shell, questionId, initialTab }: { shell: Shell; questionId: number; initialTab?: string }) {
   const api = useApi();
   const [d, setD] = useState<QuestionDetail | null>(null);
-  const [tab, setTab] = useState<Stage | null>((["frame", "predict", "research"] as const).find((t) => t === initialTab) ?? null);
+  const [tab, setTab] = useState<Stage | null>((["frame", "predict", "research", "do"] as const).find((t) => t === initialTab) ?? null);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -116,6 +117,7 @@ export function QuestionView({ shell, questionId, initialTab }: { shell: Shell; 
       {shown === "frame" && <FrameTab ctx={ctx} />}
       {shown === "predict" && <PredictTab ctx={ctx} />}
       {shown === "research" && <SourcesTab ctx={ctx} />}
+      {shown === "do" && <DoTab ctx={ctx} />}
     </>
   );
 }

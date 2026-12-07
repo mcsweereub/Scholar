@@ -8,6 +8,10 @@
   `predictions` are what you kept from it. Predictions are locked (`predicted_at`) before any
   sources are read, so they can't be quietly revised later. `parent_id` makes follow-up
   questions a tree.
+- sources / question_sources: what the searches found, and the S1..Sn labels Claude saw per question.
+- exercises: the Do stage. Practical things to try, each with steps and a check (how you'll know you
+  were right), based on the question's sources (labels, already checked). Your log of what you did
+  and what happened, and Claude's feedback against the check.
 
 One connection shared across threads behind a lock (the API is small and local). Every write bumps
 a revision counter; the UI polls it to notice changes made by background jobs.
@@ -26,6 +30,9 @@ from typing import Any
 # The order of study. Stage 1 of the build uses frame, predict and research (= ready for sources).
 STAGES = ("frame", "predict", "research", "do", "recall", "teach", "answered")
 LEVELS = ("new", "some", "solid")
+EXERCISE_KINDS = ("experiment", "build", "observe", "apply", "explain", "claim_check", "problem")
+EXERCISE_STATUSES = ("suggested", "doing", "done", "skipped")
+DIFFICULTIES = ("easy", "medium", "stretch")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS topics (
@@ -98,6 +105,31 @@ CREATE TABLE IF NOT EXISTS question_sources (
   PRIMARY KEY (question_id, source_id)
 );
 CREATE INDEX IF NOT EXISTS qs_source ON question_sources(source_id);
+CREATE TABLE IF NOT EXISTS exercises (
+  id INTEGER PRIMARY KEY,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL DEFAULT 0,
+  origin TEXT NOT NULL DEFAULT 'claude',     -- claude | you
+  kind TEXT NOT NULL,                        -- EXERCISE_KINDS
+  title TEXT NOT NULL,
+  why TEXT NOT NULL DEFAULT '',              -- how it connects to the question and the evidence
+  steps TEXT NOT NULL DEFAULT '[]',          -- JSON: [str]
+  materials TEXT NOT NULL DEFAULT '[]',      -- JSON: [str]
+  minutes INTEGER,
+  difficulty TEXT NOT NULL DEFAULT 'easy',   -- easy | medium | stretch
+  check_text TEXT NOT NULL DEFAULT '',       -- how you'll know you were right
+  solution TEXT NOT NULL DEFAULT '',         -- worked answer (problems, claim checks): shown after you try
+  sources TEXT NOT NULL DEFAULT '[]',        -- JSON: [S#] labels of this question's sources
+  status TEXT NOT NULL DEFAULT 'suggested',  -- EXERCISE_STATUSES
+  planned_for TEXT,                          -- YYYY-MM-DD you plan to do it
+  did TEXT NOT NULL DEFAULT '',              -- your log: what you did
+  result TEXT NOT NULL DEFAULT '',           -- your log: what happened
+  logged_at TEXT,
+  feedback TEXT NOT NULL DEFAULT '',         -- JSON: prompts.Feedback + model
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS exercises_question ON exercises(question_id);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -124,6 +156,10 @@ MIGRATIONS = [
 ]
 SOURCE_JSON = ("pub_types", "updates", "flags", "funders", "providers")
 
+EXERCISE_JSON = {"steps": [], "materials": [], "sources": [], "feedback": None}
+EXERCISE_COLS = ("position", "origin", "kind", "title", "why", "steps", "materials", "minutes", "difficulty", "check_text",
+                 "solution", "sources", "status", "planned_for", "did", "result", "logged_at", "feedback")
+
 JSON_COLS = {"frame": None, "sub_questions": [], "predictions": [], "research": None, "synthesis": None}
 
 
@@ -131,15 +167,24 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _question(row: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not row:
-        return None
-    for col, empty in JSON_COLS.items():
+def _decode(row: dict[str, Any], cols: dict[str, Any]) -> dict[str, Any]:
+    for col, empty in cols.items():
         raw = row.get(col) or ""
         try:
             row[col] = json.loads(raw) if raw else empty
         except json.JSONDecodeError:
             row[col] = empty
+    return row
+
+
+def _exercise(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    return _decode(row, EXERCISE_JSON) if row else None
+
+
+def _question(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    _decode(row, JSON_COLS)
     row["title"] = row.get("title") or row["text"]
     return row
 
@@ -363,3 +408,54 @@ class Store:
                " JOIN topics t ON t.id = q.topic_id" + (" WHERE " + " AND ".join(where) if where else "")
                + " GROUP BY s.id ORDER BY s.updated_at DESC LIMIT 500")
         return [self._source(r) for r in self.all(sql, params)]  # type: ignore[misc]
+
+    # -- exercises -----------------------------------------------------------------------------
+    @staticmethod
+    def _exercise_values(values: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in values.items():
+            if k not in EXERCISE_COLS:
+                continue
+            if k == "kind" and v not in EXERCISE_KINDS:
+                raise ValueError(f"unknown exercise kind {v!r}")
+            if k == "status" and v not in EXERCISE_STATUSES:
+                raise ValueError(f"unknown exercise status {v!r}")
+            if k == "difficulty" and v not in DIFFICULTIES:
+                v = "medium"
+            out[k] = (json.dumps(v) if v is not None else "") if k in EXERCISE_JSON else v
+        return out
+
+    def exercises(self, qid: int) -> list[dict[str, Any]]:
+        rows = self.all("SELECT * FROM exercises WHERE question_id = ? ORDER BY position, id", (qid,))
+        return [_exercise(r) for r in rows]  # type: ignore[misc]
+
+    def exercise(self, eid: int) -> dict[str, Any] | None:
+        return _exercise(self.one("SELECT * FROM exercises WHERE id = ?", (eid,)))
+
+    def add_exercises(self, qid: int, items: list[dict[str, Any]], *, replace_suggested: bool = False) -> list[int]:
+        """Add exercises after the existing ones. `replace_suggested` first removes Claude's suggestions you
+        haven't started; anything you started, finished, skipped or wrote yourself stays."""
+        t = now()
+        ids = []
+        with self.lock:
+            if replace_suggested:
+                self.db.execute("DELETE FROM exercises WHERE question_id = ? AND status = 'suggested' AND origin = 'claude'",
+                                (qid,))
+            r = self.db.execute("SELECT COALESCE(MAX(position), -1) FROM exercises WHERE question_id = ?", (qid,)).fetchone()
+            pos = int(r[0]) + 1
+            for i, item in enumerate(items):
+                v = self._exercise_values({**item, "position": pos + i})
+                names = ", ".join(["question_id", *v, "created_at", "updated_at"])
+                marks = ", ".join("?" * (len(v) + 3))
+                cur = self.db.execute(f"INSERT INTO exercises({names}) VALUES ({marks})", [qid, *v.values(), t, t])
+                ids.append(int(cur.lastrowid or 0))
+            self.db.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
+            self.db.commit()
+        return ids
+
+    def update_exercise(self, eid: int, values: dict[str, Any]) -> dict[str, Any] | None:
+        self._update("exercises", eid, self._exercise_values(values))
+        return self.exercise(eid)
+
+    def delete_exercise(self, eid: int) -> None:
+        self.write("DELETE FROM exercises WHERE id = ?", (eid,))

@@ -66,6 +66,31 @@ def sample_frame() -> prompts.Frame:
         encouragement="It's specific and you can test it on yourself.")
 
 
+def sample_exercises() -> prompts.ExerciseSet:
+    return prompts.ExerciseSet(exercises=[
+        prompts.Exercise(kind="observe", title="Rate your afternoon focus", why="Your baseline, as in [S1] and [S99].",
+                         steps=["Rate focus 1-10 at 2pm and 4pm.", "Do it for three workdays."], materials=["A notebook"],
+                         minutes=5, difficulty="easy", check="You have six ratings and can see whether 4pm is lower.",
+                         sources=["S1", "S42"]),
+        prompts.Exercise(kind="experiment", title="Nap vs no nap for a week",
+                         why="Tests the main finding [S2] on you.",
+                         steps=["Nap 20 minutes after lunch on Mon, Wed, Fri.", "Skip it on Tue and Thu.",
+                                "Rate focus at 4pm each day."],
+                         materials=["A timer"], minutes=25, difficulty="medium",
+                         check="If naps help you as in [S2], nap days score higher. One week can't rule out chance.",
+                         sources=["S2"]),
+        prompts.Exercise(kind="problem", title="  ", why="Blank title: dropped.", steps=["x"], materials=[], minutes=5,
+                         difficulty="easy", check="", sources=[]),
+    ], note="Start with the first.")
+
+
+def sample_feedback() -> prompts.Feedback:
+    return prompts.Feedback(verdict="partly", summary="You napped twice and rated focus [S7].",
+                            went_well=["You kept the times fixed."],
+                            against_evidence="Your nap days scored a little higher, in line with [S2, S88].",
+                            next_step="Run a second week.", takeaway="A short nap helped me a little.")
+
+
 class FakeClaude:
     """Stands in for claude.complete: records each call and returns canned answers by schema."""
 
@@ -83,6 +108,10 @@ class FakeClaude:
             return Result(sample_plan(), model, None, 1.0)
         if schema is prompts.Synthesis:
             return Result(sample_synthesis(), model, None, 1.0)
+        if schema is prompts.ExerciseSet:
+            return Result(sample_exercises(), model, None, 1.0)
+        if schema is prompts.Feedback:
+            return Result(sample_feedback(), model, None, 1.0)
         raise AssertionError(f"unexpected schema {schema}")
 
 
@@ -161,3 +190,21 @@ def new_question(client, **extra) -> dict[str, Any]:
     r = client.post("/api/questions", json=body)
     assert r.status_code == 200, r.text
     return r.json()["question"]
+
+
+def researched_question(client, store) -> dict[str, Any]:
+    """A question with locked predictions and three sources (S1-S3) plus a synthesis, without searching."""
+    q = new_question(client)
+    client.put(f"/api/questions/{q['id']}/predictions",
+               json={"predictions": [{"prompt": "Does a nap help?", "guess": "Yes, a bit", "confidence": 70}]})
+    client.post(f"/api/questions/{q['id']}/predictions/lock")
+    links = []
+    for i in range(3):
+        sid = store.upsert_source({"key": f"test:{i}", "title": f"Nap study {i + 1}", "year": 2020 + i, "tier": "trial"})
+        links.append({"source_id": sid, "label": f"S{i + 1}", "rank": i, "queries": [0]})
+    store.link_sources(q["id"], links)
+    syn = sample_synthesis().model_dump()
+    syn["summary"] = "Short naps improved alertness [S1, S2]."
+    syn["findings"] = syn["findings"][:1]
+    store.update_question(q["id"], {"synthesis": syn, "research": {"queries": []}})
+    return store.question(q["id"])  # type: ignore[return-value]

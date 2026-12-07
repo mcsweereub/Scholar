@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { Job, Level, Prediction, Question, Settings, SettingsPatch, Source, Status, SystemInfo, Topic } from "./types";
+import type { Exercise, ExerciseKind, ExercisePatch, Job, Level, NewExercise, Prediction, Question, Settings, SettingsPatch, Source, Status, SystemInfo, Topic } from "./types";
 
 type Query = Record<string, string | number | boolean | null | undefined>;
 
@@ -28,6 +28,7 @@ export interface QuestionDetail {
   parent: Question | null;
   children: Question[];
   sources: Source[];
+  exercises: Exercise[];
   jobs: Job[];
 }
 
@@ -80,6 +81,14 @@ export function createApi(base: string, token?: string) {
     lockPredictions: (id: number) => call<{ question: Question }>("POST", `/api/questions/${id}/predictions/lock`),
 
     research: (id: number, skip_prediction = false) => call<JobRes>("POST", `/api/questions/${id}/research`, { skip_prediction }),
+    generateExercises: (id: number, body: { wishes?: string; kinds?: ExerciseKind[]; count?: number; replace?: boolean }) =>
+      call<JobRes>("POST", `/api/questions/${id}/exercises/generate`, body),
+    addExercise: (id: number, e: NewExercise) => call<{ exercise: Exercise }>("POST", `/api/questions/${id}/exercises`, e),
+    updateExercise: (id: number, e: ExercisePatch) => call<{ exercise: Exercise }>("PUT", `/api/exercises/${id}`, e),
+    deleteExercise: (id: number) => call<{ ok: boolean }>("DELETE", `/api/exercises/${id}`),
+    logExercise: (id: number, body: { did: string; result: string; feedback?: boolean }) =>
+      call<{ exercise: Exercise; job?: Job }>("POST", `/api/exercises/${id}/log`, body),
+    exerciseFeedback: (id: number) => call<JobRes>("POST", `/api/exercises/${id}/feedback`),
     library: (q?: { topic_id?: number; tier?: string; q?: string }) => get<{ sources: Source[] }>("/api/sources", q),
     source: (id: number) => get<{ source: Source; questions: { id: number; title: string; text: string; label: string; topic_name: string }[] }>(`/api/sources/${id}`),
 
