@@ -174,10 +174,10 @@ export function PredictTab({ ctx }: { ctx: QCtx }) {
         ) : (
           <section className="sch-card sch-next">
             <h2>Next: find the evidence</h2>
-            <p className="sch-muted">
-              Scholar will search research papers (OpenAlex, Semantic Scholar, Europe PMC, arXiv, Crossref), show how strong each source's evidence is and give you a short reading list with practical
-              exercises. That's the next part of the build.
-            </p>
+            <p className="sch-muted">Scholar searches research papers, checks them for retractions, and gives you a short reading list with what the evidence says.</p>
+            <button className="sch-primary" onClick={() => ctx.goTab("research")}>
+              Go to Sources →
+            </button>
           </section>
         )}
       </div>

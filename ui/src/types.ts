@@ -57,6 +57,8 @@ export interface Question {
   predicted_at: string | null;
   answer: string;
   answered_at: string | null;
+  research: Research | null;
+  synthesis: Synthesis | null;
   created_at: string;
   updated_at: string;
 }
@@ -78,14 +80,18 @@ export interface Job {
 export interface Settings {
   model: string;
   spelling: "british" | "american";
+  has_openalex_key: boolean;
+  has_s2_key: boolean;
 }
+
+export type SettingsPatch = Partial<Pick<Settings, "model" | "spelling">> & { openalex_key?: string; s2_key?: string };
 
 export interface Status {
   app: string;
   version: string;
   revision: number;
   today: string;
-  counts: { topics: number; questions: number; answered: number };
+  counts: { topics: number; questions: number; answered: number; sources: number };
   jobs: Job[];
   settings: Settings;
   model: string;
@@ -96,4 +102,85 @@ export interface SystemInfo {
   claude_cli: string | null;
   models: { id: string; label: string }[];
   data_dir: string;
+}
+
+export type Tier = "synthesis" | "guideline" | "trial" | "observational" | "review" | "case" | "opinion" | "preprint" | "unknown";
+
+export interface SourceFlag {
+  code: string;
+  kind: "danger" | "warning" | "info";
+  label: string;
+}
+
+export interface Appraisal {
+  source: string;
+  design: Tier;
+  who: string;
+  relevance: number;
+  caveat: string;
+}
+
+export interface Source {
+  id: number;
+  key: string;
+  doi: string;
+  title: string;
+  year: number | null;
+  authors: string;
+  venue: string;
+  venue_type: string;
+  pub_types: string[];
+  tier: Tier;
+  tier_by: "metadata" | "claude";
+  abstract: string;
+  tldr: string;
+  url: string;
+  oa_url: string;
+  cited_by: number | null;
+  influential: number | null;
+  percentile: number | null;
+  updates: { type: string; doi: string; source: string }[];
+  flags: SourceFlag[];
+  funders: string[];
+  providers: string[];
+  // on a question
+  label?: string;
+  rank?: number;
+  queries?: number[];
+  appraisal?: Appraisal | null;
+  // in the library
+  used_by?: number;
+  topics?: string;
+}
+
+export interface Synthesis {
+  summary: string;
+  consensus: "strong" | "moderate" | "mixed" | "weak" | "none";
+  findings: { claim: string; sources: string[]; strength: "strong" | "moderate" | "limited"; caveat: string }[];
+  disagreements: { point: string; sides: { position: string; sources: string[] }[]; why: string }[];
+  opposing_view: { position: string; sources: string[]; why_it_matters: string } | null;
+  gaps: string[];
+  reading_list: { source: string; role: "start_here" | "core" | "opposing" | "practical" | "background"; why: string; minutes: number }[];
+  appraisals: Appraisal[];
+  claims_vs_evidence: string;
+  model?: string;
+  dropped_citations?: number;
+}
+
+export interface ProviderReport {
+  status: "ok" | "skipped" | "failed";
+  found: number;
+  note: string;
+}
+
+export interface Research {
+  queries: { text: string; angle: "core" | "technical" | "contrasting" | "review" }[];
+  domains: string[];
+  providers: Record<string, ProviderReport>;
+  excluded: { title: string; doi: string; reason: string }[];
+  overview: { title: string; extract: string; url: string } | null;
+  total_found: number;
+  shortlisted: number;
+  checked_updates: number;
+  searched_at: string;
 }

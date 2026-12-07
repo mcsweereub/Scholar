@@ -80,9 +80,9 @@ Claude can't search (tools are off), and it must never invent a source. So:
    **contrasting** ones ("X null result", "criticism of X", "X no effect"), so the search doesn't only
    find support for one side.
 2. The backend runs them against free scholarly APIs (no keys needed unless noted):
-   - **OpenAlex** (250M+ works: citations, venue, open-access links, retraction flag, funders, topics). Free key
-     if their policy requires one.
-   - **Semantic Scholar** (TLDRs, influential citations; a free key raises its rate limit).
+   - **OpenAlex** (250M+ works: citations, venue, open-access links, retraction flag, funders, topics). Works
+     without a key on a shared $0.10/day budget; a free key gives $1/day.
+   - **Semantic Scholar** (TLDRs, influential citations): only with a free key, since keyless requests are refused.
    - **Europe PMC** (biomedicine and life sciences, publication types such as systematic review or RCT).
    - **arXiv** (physics, maths, CS: marked as preprints).
    - **Crossref** (DOI metadata, retractions and corrections via its Retraction Watch data).
@@ -135,9 +135,9 @@ log, feedback), `attempts` (recall / teach text + Claude's marking), `prompts` (
   Teach me / Quiz me modes for spoken practice.
 
 ## Build order
-1. **Skeleton**: project, hub contract, store, Claude wrapper, topics and questions, the Frame and Predict
+1. ✅ **Skeleton**: project, hub contract, store, Claude wrapper, topics and questions, the Frame and Predict
    stages.
-2. **Sources**: OpenAlex, Semantic Scholar, Europe PMC, arXiv and Crossref clients, dedupe, retraction
+2. ✅ **Sources**: OpenAlex, Semantic Scholar, Europe PMC, arXiv and Crossref clients, dedupe, retraction
    check, scoring, the evidence picture with citation checking, the Sources tab and Library.
 3. **Do**: exercise generation, logging, feedback.
 4. **Remember**: Recall, Teach it, recall prompts, spaced review, the Today page, hub notifications.

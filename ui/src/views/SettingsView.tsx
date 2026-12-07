@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useApi } from "../api";
 import type { Shell } from "../App";
-import type { Settings, SystemInfo } from "../types";
+import type { Settings, SettingsPatch, SystemInfo } from "../types";
 import { ErrorNote, PageHead } from "../ui";
 
 export function SettingsView({ shell }: { shell: Shell }) {
@@ -10,12 +10,13 @@ export function SettingsView({ shell }: { shell: Shell }) {
   const [s, setS] = useState<Settings | null>(shell.status?.settings ?? null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
 
   useEffect(() => {
     api.system().then(setSys, (e) => setError(String(e.message)));
   }, [api]);
 
-  async function save(patch: Partial<Settings>) {
+  async function save(patch: SettingsPatch) {
     try {
       const r = await api.saveSettings(patch);
       setS(r.settings);
@@ -63,6 +64,55 @@ export function SettingsView({ shell }: { shell: Shell }) {
           </div>
         </section>
         <section className="sch-card">
+          <h2>Research databases</h2>
+          <p className="sch-muted sch-small">
+            Scholar searches OpenAlex and Europe PMC with no setup, plus arXiv for physics, maths and computing. Free keys make searching more reliable. They're stored only on this computer and never
+            shown again.
+          </p>
+          <KeyField
+            label="OpenAlex API key"
+            has={s.has_openalex_key}
+            help={
+              <>
+                Without one, every app on your network shares a small daily budget (about 100 searches). A free key gives you your own, 10 times larger. Get one at{" "}
+                <a href="https://openalex.org/settings/api" target="_blank" rel="noopener noreferrer">
+                  openalex.org/settings/api
+                </a>
+                .
+              </>
+            }
+            onSave={(v) => save({ openalex_key: v })}
+          />
+          <KeyField
+            label="Semantic Scholar API key"
+            has={s.has_s2_key}
+            help={
+              <>
+                Adds Semantic Scholar's one-line summaries and influential-citation counts. Skipped without a key (keyless requests are nearly always refused). Request one at{" "}
+                <a href="https://www.semanticscholar.org/product/api#api-key-form" target="_blank" rel="noopener noreferrer">
+                  semanticscholar.org/product/api
+                </a>
+                .
+              </>
+            }
+            onSave={(v) => save({ s2_key: v })}
+          />
+          <div className="sch-row sch-mt">
+            <button
+              className="sch-small"
+              onClick={() =>
+                api.clearCache().then(
+                  (r) => setNote(`Cleared ${r.removed} cached search${r.removed === 1 ? "" : "es"}.`),
+                  (e) => setError(String(e.message)),
+                )
+              }
+            >
+              Clear cached searches
+            </button>
+            {note && <span className="sch-muted sch-small">{note}</span>}
+          </div>
+        </section>
+        <section className="sch-card">
           <h2>System</h2>
           <table className="sch-table">
             <tbody>
@@ -85,5 +135,29 @@ export function SettingsView({ shell }: { shell: Shell }) {
         </section>
       </div>
     </>
+  );
+}
+
+function KeyField({ label, has, help, onSave }: { label: string; has: boolean; help: ReactNode; onSave: (v: string) => Promise<void> }) {
+  const [v, setV] = useState("");
+  const valid = /^[A-Za-z0-9_.-]{1,120}$/.test(v.trim());
+  return (
+    <div className="sch-keyfield">
+      <label>
+        {label} {has ? <span className="sch-badge sch-badge-ok">set</span> : <span className="sch-badge">not set</span>}
+        <div className="sch-row">
+          <input className="sch-grow" type="password" autoComplete="off" value={v} placeholder={has ? "Paste a new key to replace it" : "Paste the key"} onChange={(e) => setV(e.target.value)} />
+          <button className="sch-small" disabled={!valid} onClick={() => onSave(v.trim()).then(() => setV(""))}>
+            Save
+          </button>
+          {has && (
+            <button className="sch-quiet sch-small" onClick={() => onSave("")}>
+              Remove
+            </button>
+          )}
+        </div>
+      </label>
+      <p className="sch-muted sch-small">{help}</p>
+    </div>
   );
 }

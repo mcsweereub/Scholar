@@ -1,0 +1,79 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/teljgX7PNBpZhIomifIH1fkHrpc</id>
+  <title>arXiv Query: search_query=all:"sleep inertia"&amp;id_list=&amp;start=0&amp;max_results=3</title>
+  <updated>2026-12-07T15:44:21Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=all:%22sleep+inertia%22&amp;start=0&amp;max_results=3&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>3</opensearch:itemsPerPage>
+  <opensearch:totalResults>3</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2202.13344v1</id>
+    <title>Drowsiness detection using combined neuroimaging: Overview and Challenges</title>
+    <updated>2022-02-27T12:00:25Z</updated>
+    <link href="https://arxiv.org/abs/2202.13344v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2202.13344v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Brain-computer interfaces (BCIs) collect, analyze, and convert brain activity into instructions and send it to the detection system. BCI is becoming popular in under-brain activities in certain conditions such as attention-based tasks. Researchers have recently used combined neuroimaging techniques such as EEG+fNIRS and EEG+fMRI to solve many real-world problems. Drowsiness detection or sleep inertia is one of the central research areas for the combined neuroimaging techniques. This paper aims to investigate the recent application of combined neuroimaging-based BCI on drowsiness detection or sleep inertia. To this end, this is the only overview paper of the combined neuroimaging-based drowsiness detection system.</summary>
+    <category term="cs.HC" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2022-02-27T12:00:25Z</published>
+    <arxiv:comment>This paper is submitted to the ICT Express Journal</arxiv:comment>
+    <arxiv:primary_category term="cs.HC"/>
+    <author>
+      <name>A S M Sharifuzzaman Sagar</name>
+    </author>
+    <author>
+      <name>Tajken Salehen</name>
+    </author>
+    <author>
+      <name>Md Abdur Rob</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2411.09875v1</id>
+    <title>EEG Spectral Analysis in Gray Zone Between Healthy and Insomnia</title>
+    <updated>2024-11-15T01:50:46Z</updated>
+    <link href="https://arxiv.org/abs/2411.09875v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2411.09875v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>This study investigates the sleep characteristics and brain activity of individuals in the gray zone of insomnia, a population that experiences sleep disturbances yet does not fully meet the clinical criteria for chronic insomnia. Thirteen healthy participants and thirteen individuals from the gray zone were assessed using polysomnography and electroencephalogram to analyze both sleep architecture and neural activity. Although no significant differences in objective sleep quality or structure were found between the groups, gray zone individuals reported higher insomnia severity index scores, indicating subjective sleep difficulties. Electroencephalogram analysis revealed increased delta and alpha activity during the wake stage, suggesting lingering sleep inertia, while non-rapid eye movement stages 1 and 2 exhibited elevated beta and gamma activity, often associated with chronic insomnia. However, these high-frequency patterns were not observed in non-rapid eye movement stage 3 or rapid eye movement sleep, suggesting less severe disruptions compared to chronic insomnia. This study emphasizes that despite normal polysomnography findings, EEG patterns in gray zone individuals suggest a potential risk for chronic insomnia, highlighting the need for early identification and tailored intervention strategies to prevent progression.</summary>
+    <category term="cs.HC" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-11-15T01:50:46Z</published>
+    <arxiv:comment>4 pages, 2 figures</arxiv:comment>
+    <arxiv:primary_category term="cs.HC"/>
+    <author>
+      <name>Ha-Na Jo</name>
+    </author>
+    <author>
+      <name>Young-Seok Kweon</name>
+    </author>
+    <author>
+      <name>Seo-Hyun Lee</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/1701.07083v2</id>
+    <title>Harnessing the Web for Population-Scale Physiological Sensing: A Case Study of Sleep and Performance</title>
+    <updated>2017-02-25T00:07:28Z</updated>
+    <link href="https://arxiv.org/abs/1701.07083v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1701.07083v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Human cognitive performance is critical to productivity, learning, and accident avoidance. Cognitive performance varies throughout each day and is in part driven by intrinsic, near 24-hour circadian rhythms. Prior research on the impact of sleep and circadian rhythms on cognitive performance has typically been restricted to small-scale laboratory-based studies that do not capture the variability of real-world conditions, such as environmental factors, motivation, and sleep patterns in real-world settings. Given these limitations, leading sleep researchers have called for larger in situ monitoring of sleep and performance. We present the largest study to date on the impact of objectively measured real-world sleep on performance enabled through a reframing of everyday interactions with a web search engine as a series of performance tasks. Our analysis includes 3 million nights of sleep and 75 million interaction tasks. We measure cognitive performance through the speed of keystroke and click interactions on a web search engine and correlate them to wearable device-defined sleep measures over time. We demonstrate that real-world performance varies throughout the day and is influenced by both circadian rhythms, chronotype (morning/evening preference), and prior sleep duration and timing. We develop a statistical model that operationalizes a large body of work on sleep and performance and demonstrates that our estimates of circadian rhythms, homeostatic sleep drive, and sleep inertia align with expectations from laboratory-based sleep studies. Further, we quantify the impact of insufficient sleep on real-world performance and show that two consecutive nights with less than six hours of sleep are associated with decreases in performance which last for a period of six days. This work demonstrates the feasibility of using online interactions for large-scale physiological sensing.</summary>
+    <category term="cs.HC" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CY" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.IR" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="q-bio.NC" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2017-01-21T19:49:43Z</published>
+    <arxiv:comment>Published in Proceedings of WWW 2017</arxiv:comment>
+    <arxiv:primary_category term="cs.HC"/>
+    <author>
+      <name>Tim Althoff</name>
+    </author>
+    <author>
+      <name>Eric Horvitz</name>
+    </author>
+    <author>
+      <name>Ryen W. White</name>
+    </author>
+    <author>
+      <name>Jamie Zeitzer</name>
+    </author>
+  </entry>
+</feed>

@@ -5,13 +5,16 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any
 
 from . import prompts
 from .claude import Result, choose_model
 from .jobs import JobError
-from .store import Store
+from .sources import model, search
+from .sources.net import Fetcher
+from .store import Store, now
 
 Complete = Callable[..., Result]
 
@@ -37,3 +40,145 @@ def frame(store: Store, qid: int, complete: Complete, note: Callable[[str], None
     framed["model"] = res.model
     store.update_question(qid, {"frame": framed})
     return {"question_id": qid}
+
+
+# -- research --------------------------------------------------------------------------------------
+
+_CITE_RX = re.compile(r"\[(S\d+(?:\s*,\s*S\d+)*)\]")
+
+
+def _keep_ids(ids: list[str], known: set[str]) -> list[str]:
+    return [i for i in dict.fromkeys(i.strip().upper() for i in ids) if i in known]
+
+
+def _clean_citations(text: str, known: set[str]) -> str:
+    """Drop any [S#] Claude cites that it wasn't sent; a bracket left empty disappears."""
+    def fix(m: re.Match[str]) -> str:
+        ids = _keep_ids(m.group(1).split(","), known)
+        return f"[{', '.join(ids)}]" if ids else ""
+    return re.sub(r"\s+([.,;])", r"\1", _CITE_RX.sub(fix, text)).strip()
+
+
+def check_synthesis(syn: dict[str, Any], known: set[str], fallback: str | None) -> tuple[dict[str, Any], int]:
+    """Every source id in Claude's answer must be one it was sent. Unknown ids are removed (and counted);
+    a finding left with no source is dropped, since a claim without a source can't be shown as evidence."""
+    dropped = 0
+
+    def keep(ids: list[str]) -> list[str]:
+        nonlocal dropped
+        k = _keep_ids(ids, known)
+        dropped += len(set(i.strip().upper() for i in ids)) - len(k)
+        return k
+
+    before = [i.strip().upper() for m in _CITE_RX.finditer(syn.get("summary", "")) for i in m.group(1).split(",")]
+    dropped += sum(1 for i in set(before) if i not in known)
+    syn["summary"] = _clean_citations(syn.get("summary", ""), known)
+    findings = []
+    for f in syn.get("findings") or []:
+        f["sources"] = keep(f.get("sources") or [])
+        if f["sources"]:
+            findings.append(f)
+    syn["findings"] = findings
+    dis = []
+    for d in syn.get("disagreements") or []:
+        sides = []
+        for side in d.get("sides") or []:
+            side["sources"] = keep(side.get("sources") or [])
+            if side["sources"]:
+                sides.append(side)
+        if len(sides) >= 2:
+            d["sides"] = sides
+            dis.append(d)
+    syn["disagreements"] = dis
+    ov = syn.get("opposing_view")
+    if ov:
+        ov["sources"] = keep(ov.get("sources") or [])
+        if not ov["sources"]:
+            syn["opposing_view"] = None
+    reading, seen = [], set()
+    for r in syn.get("reading_list") or []:
+        sid = (r.get("source") or "").strip().upper()
+        if sid in known and sid not in seen:
+            r["source"] = sid
+            reading.append(r)
+            seen.add(sid)
+        elif sid not in known:
+            dropped += 1
+    if reading and not any(r["role"] == "start_here" for r in reading):
+        reading[0]["role"] = "start_here"
+    if not reading and fallback:
+        reading = [{"source": fallback, "role": "start_here", "why": "The most relevant source found.", "minutes": 15}]
+    syn["reading_list"] = reading
+    syn["appraisals"] = [a for a in syn.get("appraisals") or [] if (a.get("source") or "").strip().upper() in known]
+    return syn, dropped
+
+
+def research(store: Store, qid: int, complete: Complete, fetcher: Fetcher, *, this_year: int,
+             note: Callable[[str], None] = lambda _m: None, cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    q = store.question(qid)
+    if not q:
+        raise JobError("That question no longer exists.")
+    topic = store.topic(q["topic_id"]) or {"name": q["topic_name"], "level": "new"}
+    settings = store.settings()
+
+    note("Planning the searches")
+    res = _call(complete, prompts.plan_system(settings), prompts.plan_user(topic, q), prompts.ResearchPlan, settings, "plan")
+    plan_v: prompts.ResearchPlan = res.value  # type: ignore[assignment]
+    queries = [x.text.strip() for x in plan_v.queries if x.text.strip()][:6]
+    if not queries:
+        raise JobError("Claude didn't suggest any searches. Try again.")
+    if cancelled():
+        raise JobError("Stopped.")
+
+    outcome = search.run(fetcher, search.Plan(queries, list(plan_v.domains), plan_v.orientation.strip()),
+                         keys={"openalex": settings.get("openalex_key", ""), "s2": settings.get("s2_key", "")},
+                         this_year=this_year, note=note, cancelled=cancelled)
+    if cancelled():
+        raise JobError("Stopped.")
+    if not outcome.shortlist:
+        failed = [f"{search.PROVIDER_NAMES[n]}: {r['note']}" for n, r in outcome.providers.items() if r["status"] == "failed"]
+        raise JobError("No sources found." + (" " + "; ".join(failed) if failed else " Try rewording the question."))
+
+    # Store the sources, label them S1..Sn for Claude, and keep what Claude sees.
+    sent: list[tuple[str, dict[str, Any]]] = []
+    links = []
+    for i, c in enumerate(outcome.shortlist):
+        tier = model.tier_of(c)
+        values = {**c.to_dict(), "tier": tier, "flags": model.flags(c, tier, this_year)}
+        sid = store.upsert_source(values)
+        label = f"S{i + 1}"
+        links.append({"source_id": sid, "label": label, "rank": i, "queries": c.queries})
+        sent.append((label, {**values, "id": sid}))
+    store.link_sources(qid, links)
+
+    note(f"Claude is reading {len(sent)} abstracts")
+    res = _call(complete, prompts.synth_system(settings, topic.get("level", "new")),
+                prompts.synth_user(topic, q, sent), prompts.Synthesis, settings, "synthesise")
+    known = {label for label, _ in sent}
+    syn, dropped = check_synthesis(res.value.model_dump(), known, sent[0][0])  # type: ignore[union-attr]
+    syn["model"] = res.model
+    syn["dropped_citations"] = dropped
+
+    by_label = {label: s for label, s in sent}
+    for a in syn["appraisals"]:
+        s = by_label.get(a["source"].strip().upper())
+        if not s:
+            continue
+        store.set_appraisal(qid, s["id"], a)
+        if s["tier"] == "unknown" and a.get("design") and a["design"] != "unknown":
+            store.set_source_tier(s["id"], a["design"])
+
+    report = {
+        "queries": [{"text": x.text, "angle": x.angle} for x in plan_v.queries][:6],
+        "domains": list(plan_v.domains),
+        "providers": outcome.providers,
+        "excluded": outcome.excluded,
+        "overview": outcome.overview,
+        "total_found": outcome.total_found,
+        "shortlisted": len(sent),
+        "checked_updates": outcome.checked_updates,
+        "searched_at": now(),
+    }
+    store.update_question(qid, {"research": report, "synthesis": syn,
+                                **({"stage": "research"} if q["stage"] in ("frame", "predict") else {})})
+    return {"question_id": qid, "sources": len(sent), "dropped_citations": dropped}

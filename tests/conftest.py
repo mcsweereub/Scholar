@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 from datetime import date
+from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -10,11 +13,40 @@ from scholar import prompts
 from scholar.api.app import create_app
 from scholar.claude import Result
 from scholar.jobs import Jobs
+from scholar.sources.net import Fetcher
 from scholar.store import Store
 
 TOKEN = "test-token-0123456789"  # the hub contract requires at least 16 characters
 AUTH = {"X-Hub-Token": TOKEN}
 TODAY = date(2026, 12, 7)
+FIXTURES = Path(__file__).parent / "fixtures"
+RETRACTED_DOI = "10.1016/s0140-6736(97)11096-0"
+
+
+def sample_plan() -> prompts.ResearchPlan:
+    return prompts.ResearchPlan(
+        domains=["biomedical"],
+        queries=[prompts.SearchQuery(text="nap caffeine afternoon alertness", angle="core"),
+                 prompts.SearchQuery(text="napping no effect cognitive performance", angle="contrasting"),
+                 prompts.SearchQuery(text="napping systematic review meta-analysis", angle="review")],
+        orientation="Nap")
+
+
+def sample_synthesis() -> prompts.Synthesis:
+    return prompts.Synthesis(
+        summary="Short naps improved alertness in several studies [S1, S2]. One claim cites a source that doesn't exist [S99].",
+        consensus="moderate",
+        findings=[prompts.Finding(claim="Naps and caffeine both improve night-time performance.", sources=["S1"], strength="moderate"),
+                  prompts.Finding(claim="An invented finding.", sources=["S42"], strength="strong")],
+        disagreements=[prompts.Disagreement(point="Nap length", sides=[prompts.Side(position="Short is better", sources=["S2"]),
+                                                                         prompts.Side(position="Long is better", sources=["S77"])],
+                                            why="Different measures.")],
+        opposing_view=prompts.OpposingView(position="Naps don't help", sources=["S3"], why_it_matters="Balance."),
+        gaps=["Women were rarely studied."],
+        reading_list=[prompts.ReadingItem(source="S50", role="start_here", why="Made up.", minutes=10),
+                      prompts.ReadingItem(source="S2", role="core", why="Directly relevant.", minutes=20)],
+        appraisals=[prompts.Appraisal(source="S1", design="trial", who="12 healthy adults", relevance=3, caveat="Small sample")],
+        claims_vs_evidence="")
 
 
 def sample_frame() -> prompts.Frame:
@@ -47,6 +79,10 @@ class FakeClaude:
             return Result(None, model, self.fail)
         if schema is prompts.Frame:
             return Result(sample_frame(), model, None, 1.0)
+        if schema is prompts.ResearchPlan:
+            return Result(sample_plan(), model, None, 1.0)
+        if schema is prompts.Synthesis:
+            return Result(sample_synthesis(), model, None, 1.0)
         raise AssertionError(f"unexpected schema {schema}")
 
 
@@ -69,9 +105,51 @@ def fake_claude():
     return FakeClaude()
 
 
+class FakeWeb:
+    """The scholarly APIs, answered from recorded responses. Records every request made."""
+
+    def __init__(self):
+        self.requests: list[httpx.Request] = []
+        self.fail: dict[str, int] = {}  # host -> status to return instead
+        oa = json.loads((FIXTURES / "openalex_search.json").read_text(encoding="utf-8"))
+        # Make one result retracted per OpenAlex, and one retracted per Crossref only.
+        oa["results"][4]["is_retracted"] = True
+        oa["results"][3]["doi"] = "https://doi.org/" + RETRACTED_DOI
+        self.openalex = oa
+        self.fetcher = Fetcher(None, httpx.Client(transport=httpx.MockTransport(self.handle)))
+
+    def handle(self, req: httpx.Request) -> httpx.Response:
+        self.requests.append(req)
+        host, path = req.url.host, req.url.path
+        if host in self.fail:
+            return httpx.Response(self.fail[host], text="no")
+        if host == "api.openalex.org":
+            return httpx.Response(200, json=self.openalex)
+        if host == "www.ebi.ac.uk":
+            return httpx.Response(200, text=(FIXTURES / "europepmc_search.json").read_text(encoding="utf-8"))
+        if host == "api.semanticscholar.org":
+            return httpx.Response(200, text=(FIXTURES / "s2_search.json").read_text(encoding="utf-8"))
+        if host == "export.arxiv.org":
+            return httpx.Response(200, text=(FIXTURES / "arxiv_search.xml").read_text(encoding="utf-8"))
+        if host == "api.crossref.org":
+            if RETRACTED_DOI in path.lower():
+                return httpx.Response(200, text=(FIXTURES / "crossref_retracted.json").read_text(encoding="utf-8"))
+            return httpx.Response(200, json={"message": {}})
+        if host == "en.wikipedia.org":
+            name = "wiki_search.json" if path.endswith("api.php") else "wiki_summary.json"
+            return httpx.Response(200, text=(FIXTURES / name).read_text(encoding="utf-8"))
+        return httpx.Response(404)
+
+
 @pytest.fixture
-def client(store, fake_claude):
-    app = create_app(store, token=TOKEN, complete=fake_claude, jobs=Jobs(synchronous=True), today=lambda: TODAY)
+def web():
+    return FakeWeb()
+
+
+@pytest.fixture
+def client(store, fake_claude, web):
+    app = create_app(store, token=TOKEN, complete=fake_claude, jobs=Jobs(synchronous=True), today=lambda: TODAY,
+                     fetcher=web.fetcher)
     with TestClient(app, base_url="http://127.0.0.1") as c:
         c.headers.update(AUTH)
         yield c

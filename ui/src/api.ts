@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { Job, Level, Prediction, Question, Settings, Status, SystemInfo, Topic } from "./types";
+import type { Job, Level, Prediction, Question, Settings, SettingsPatch, Source, Status, SystemInfo, Topic } from "./types";
 
 type Query = Record<string, string | number | boolean | null | undefined>;
 
@@ -27,6 +27,7 @@ export interface QuestionDetail {
   topic: Topic;
   parent: Question | null;
   children: Question[];
+  sources: Source[];
   jobs: Job[];
 }
 
@@ -58,7 +59,8 @@ export function createApi(base: string, token?: string) {
   return {
     status: () => get<Status>("/api/status"),
     system: () => get<SystemInfo>("/api/system"),
-    saveSettings: (s: Partial<Settings>) => call<{ settings: Settings }>("PUT", "/api/settings", s),
+    saveSettings: (s: SettingsPatch) => call<{ settings: Settings }>("PUT", "/api/settings", s),
+    clearCache: () => call<{ removed: number }>("POST", "/api/cache/clear"),
 
     topics: () => get<{ topics: Topic[] }>("/api/topics"),
     addTopic: (t: { name: string; description?: string; prior_knowledge?: string; level?: Level }) => call<{ topic: Topic }>("POST", "/api/topics", t),
@@ -76,6 +78,10 @@ export function createApi(base: string, token?: string) {
     savePredictions: (id: number, body: { predictions: Prediction[]; overall_guess: string; overall_confidence: number | null }) =>
       call<{ question: Question }>("PUT", `/api/questions/${id}/predictions`, body),
     lockPredictions: (id: number) => call<{ question: Question }>("POST", `/api/questions/${id}/predictions/lock`),
+
+    research: (id: number, skip_prediction = false) => call<JobRes>("POST", `/api/questions/${id}/research`, { skip_prediction }),
+    library: (q?: { topic_id?: number; tier?: string; q?: string }) => get<{ sources: Source[] }>("/api/sources", q),
+    source: (id: number) => get<{ source: Source; questions: { id: number; title: string; text: string; label: string; topic_name: string }[] }>(`/api/sources/${id}`),
 
     job: (id: string) => get<{ job: Job }>(`/api/jobs/${id}`),
     cancelJob: (id: string) => call<{ ok: boolean }>("POST", `/api/jobs/${id}/cancel`),

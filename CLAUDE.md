@@ -2,8 +2,8 @@
 
 Learning tool: you pick a topic and a question; Scholar sharpens it, has you predict, finds credible sources
 (research papers first) and turns them into practical exercises, recall and teaching. PLAN.md holds the
-design, the principles (from "Teach Yourself Anything So Well It Feels Unfair") and the build order; stage 1
-(ask, frame, predict) is built. One module of the user's hub (see ../TheInformantGUI/CLAUDE.md for the hub
+design, the principles (from "Teach Yourself Anything So Well It Feels Unfair") and the build order; stages 1-2
+(ask, frame, predict, sources) are built. One module of the user's hub (see ../TheInformantGUI/CLAUDE.md for the hub
 design: pywebview + React + FastAPI, hub contract v1; MyHub itself is C:\Code\MyHub). It must work both
 standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). Template: ../Covr.
 
@@ -21,9 +21,17 @@ standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). 
   every call. Framing must never answer or hint at the answer: predictions come next.
 - Locked predictions (`predicted_at`) are never edited, and the framing can't change after locking. The
   comparison with the evidence later depends on it.
-- Stage 2+ (sources): Claude can't search. The backend queries scholarly APIs, and every source id Claude
-  cites is checked against the fetched set; unknown ids are dropped. Never let Claude add a source. Evidence
-  tier, venue and flags are shown, never hidden. Tests use recorded fixtures, never real APIs.
+- Sources: Claude can't search. It plans queries (`prompts.ResearchPlan`), `sources/search.py` runs them, and
+  `study.check_synthesis` removes every id Claude cites that it wasn't sent (findings left without a source
+  are dropped). Never let Claude add a source. Retracted / hijacked-journal works never reach Claude; they're
+  listed as excluded. Evidence tier (with `tier_by`), flags and citations are shown, never hidden. The
+  shortlist reserves each query's top results so contrasting searches always reach Claude.
+- External APIs: no personal details (generic User-Agent, no e-mail even where "polite pools" ask for one).
+  API keys live in settings, never go back to the UI (`public_settings`), never in cache keys or logs.
+  OpenAlex needs no key (shared $0.10/day ≈ 100 searches; free key = $1/day); Semantic Scholar only with a key
+  (keyless = 429); arXiv max 1 request / 3 s (`Fetcher.pace`). Responses cached 7 days in data_dir/cache.
+- Tests use recorded responses in tests/fixtures (conftest `FakeWeb`), never real APIs. s2_search.json is
+  hand-written from the documented format (the live API refused keyless requests).
 - Questions: `store.STAGES` is the order; `ui.tsx` STAGES mirrors it (`ready` marks built stages).
   Follow-ups share their parent's topic.
 - Long work is a job (`jobs.py`, lanes think/research, in memory). The UI polls /api/status and /api/jobs/<id>.
@@ -36,5 +44,5 @@ standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). 
   use `npm.cmd` (npm.ps1 is blocked by the execution policy).
 - Smoke test: `HUB_TOKEN=<16+ chars> SCHOLAR_DATA_DIR=<scratch> uv run scholar-api --port 8834 --db
   <scratch>.sqlite3`, then screenshot `http://127.0.0.1:8834/#token=...&view=question:1` with headless Edge.
-  Real Claude calls use the user's plan: keep smoke runs small. Never point experiments at .scholar_data.
+  Real Claude calls use the user's plan and a research run makes ~10-30 API requests: keep smoke runs small. Never point experiments at .scholar_data.
 - Ports: desktop 47622, dev API 8774.

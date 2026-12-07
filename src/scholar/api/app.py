@@ -16,8 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import APP_ID, claude, study
 from .. import settings as paths
 from ..hubcontract import HubGuard, SecurityHeaders
-from ..jobs import Job, Jobs, QueueFull
-from ..store import Store, now
+from ..jobs import Job, JobError, Jobs, QueueFull
+from ..sources.model import TIERS
+from ..sources.net import Fetcher
+from ..store import SECRET_SETTINGS, Store, now
 
 Level = Literal["new", "some", "solid"]
 
@@ -26,9 +28,18 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+KEY_RX = r"^[A-Za-z0-9_.-]{0,120}$"
+
+
 class SettingsIn(Strict):
     model: str | None = Field(default=None, pattern=r"^([A-Za-z0-9._:\[\]-]{1,100})?$")
     spelling: Literal["british", "american"] | None = None
+    openalex_key: str | None = Field(default=None, pattern=KEY_RX)  # "" clears it
+    s2_key: str | None = Field(default=None, pattern=KEY_RX)
+
+
+class ResearchIn(Strict):
+    skip_prediction: bool = False  # search without locking any guesses (they're locked empty)
 
 
 class TopicIn(Strict):
@@ -91,10 +102,20 @@ def _clean(items: list[str], limit: int = 500) -> list[str]:
     return out
 
 
+def public_settings(s: dict[str, Any]) -> dict[str, Any]:
+    """Settings for the UI: API keys never leave the backend, only whether one is set."""
+    out = {k: v for k, v in s.items() if k not in SECRET_SETTINGS}
+    out.update({f"has_{k}": bool(s.get(k)) for k in SECRET_SETTINGS})
+    return out
+
+
 def create_app(store: Store, *, token: str, origins: list[str] | None = None, docs: bool = False,
-               static_dir: Path | None = None, complete=None, jobs: Jobs | None = None, today=None):
-    """`complete`: the Claude call (claude.complete; tests pass a fake). `today`: a date function."""
+               static_dir: Path | None = None, complete=None, jobs: Jobs | None = None, today=None,
+               fetcher: Fetcher | None = None):
+    """`complete`: the Claude call (claude.complete; tests pass a fake). `today`: a date function.
+    `fetcher`: HTTP for the source searches (tests pass one over recorded responses)."""
     complete_fn = complete or claude.complete
+    fetcher_ = fetcher or Fetcher(paths.data_dir() / "cache")
     job_runner = jobs or Jobs()
     today_fn = today or date.today
 
@@ -134,9 +155,10 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         """Cheap: the UI polls it to notice changes made by background jobs."""
         s = store.settings()
         counts = store.one("SELECT (SELECT COUNT(*) FROM topics) AS topics, (SELECT COUNT(*) FROM questions) AS questions,"
-                           " (SELECT COUNT(*) FROM questions WHERE stage = 'answered') AS answered") or {}
+                           " (SELECT COUNT(*) FROM questions WHERE stage = 'answered') AS answered,"
+                           " (SELECT COUNT(DISTINCT source_id) FROM question_sources) AS sources") or {}
         return {"app": APP_ID, "version": version("scholar"), "revision": store.revision(), "today": today_fn().isoformat(),
-                "counts": counts, "jobs": job_runner.active(), "settings": s,
+                "counts": counts, "jobs": job_runner.active(), "settings": public_settings(s),
                 "model": claude.choose_model(s.get("model")), "hub_model": claude.hub_model()}
 
     @app.get("/api/system")
@@ -145,13 +167,23 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         return {"claude_cli": claude.find_cli(), "models": [{"id": m, "label": label} for m, label in claude.MODELS],
                 "data_dir": str(paths.data_dir())}
 
+    @app.post("/api/cache/clear")
+    def clear_cache() -> dict[str, Any]:
+        """Forget cached search responses (they're kept a week), so the next search asks the APIs afresh."""
+        n = 0
+        if fetcher_.cache_dir and fetcher_.cache_dir.is_dir():
+            for f in fetcher_.cache_dir.glob("*.cache"):
+                f.unlink(missing_ok=True)
+                n += 1
+        return {"removed": n}
+
     @app.get("/api/settings")
     def get_settings() -> dict[str, Any]:
-        return {"settings": store.settings()}
+        return {"settings": public_settings(store.settings())}
 
     @app.put("/api/settings")
     def put_settings(body: SettingsIn) -> dict[str, Any]:
-        return {"settings": store.save_settings(body.model_dump(exclude_none=True))}
+        return {"settings": public_settings(store.save_settings(body.model_dump(exclude_none=True)))}
 
     # -- topics --------------------------------------------------------------------------------
     @app.get("/api/topics")
@@ -212,7 +244,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         children = [c for c in store.questions(q["topic_id"]) if c["parent_id"] == qid]
         return {"question": q, "topic": store.topic(q["topic_id"]),
                 "parent": store.question(q["parent_id"]) if q["parent_id"] else None,
-                "children": children, "jobs": job_runner.recent(qid)[:10]}
+                "children": children, "sources": store.question_sources(qid), "jobs": job_runner.recent(qid)[:10]}
 
     @app.put("/api/questions/{qid}")
     def update_question(qid: int, body: QuestionPatch) -> dict[str, Any]:
@@ -274,6 +306,44 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
             raise HTTPException(422, "Write at least one guess first. A rough one is fine.")
         stage = "research" if q["stage"] in ("frame", "predict") else q["stage"]
         return {"question": store.update_question(qid, {"predicted_at": now(), "stage": stage})}
+
+    @app.post("/api/questions/{qid}/research")
+    def research(qid: int, body: ResearchIn) -> dict[str, Any]:
+        """Find sources: Claude plans the searches, the backend runs them, Claude reads the abstracts.
+        Predictions come first: you can't un-read the evidence."""
+        q = question_or_404(qid)
+        if not q["predicted_at"]:
+            if not body.skip_prediction:
+                raise HTTPException(409, "Lock in your predictions first, or choose to search without predicting.")
+            store.update_question(qid, {"predicted_at": now(), "stage": "research"})
+        if any(j["question_id"] == qid and j["kind"] == "research" for j in job_runner.active()):
+            raise HTTPException(409, "Already searching for this question.")
+        this_year = today_fn().year
+
+        def work(job: Job):
+            try:
+                return study.research(store, qid, complete_fn, fetcher_, this_year=this_year, note=job.note,
+                                      cancelled=job.cancel.is_set)
+            except JobError:
+                raise
+            except Exception as e:  # noqa: BLE001 - a provider or parsing surprise: say what, keep the worker
+                raise JobError(f"The search failed: {e.__class__.__name__}: {e}") from e
+
+        return submit("research", "Finding sources", work, lane="research", question_id=qid)
+
+    # -- sources -------------------------------------------------------------------------------
+    @app.get("/api/sources")
+    def library(topic_id: int | None = None, tier: str | None = None, q: str = "") -> dict[str, Any]:
+        if tier is not None and tier not in TIERS:
+            raise HTTPException(422, "Unknown evidence tier.")
+        return {"sources": store.library(topic_id, tier, q[:100])}
+
+    @app.get("/api/sources/{source_id}")
+    def get_source(source_id: int) -> dict[str, Any]:
+        s = store.source(source_id)
+        if not s:
+            raise HTTPException(404, "No such source.")
+        return {"source": s, "questions": store.source_questions(source_id)}
 
     # -- jobs ----------------------------------------------------------------------------------
     @app.get("/api/jobs")

@@ -1,0 +1,153 @@
+"""Running a research plan: every query against the chosen providers, merged, checked and shortlisted.
+
+The shortlist reserves the top results of every query before filling up by score, so the
+deliberately contrasting searches always reach Claude, not only whatever is most cited.
+Retracted works and journals suspected of being hijacked never reach the shortlist; they're
+counted and listed in the search report instead.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import providers as P
+from .model import Candidate, dedupe, norm_doi, score
+from .net import Fetcher, FetchError
+
+PROVIDER_NAMES = {"openalex": "OpenAlex", "europepmc": "Europe PMC", "semanticscholar": "Semantic Scholar",
+                  "arxiv": "arXiv", "crossref": "Crossref", "wikipedia": "Wikipedia"}
+SHORTLIST = 22
+PER_QUERY_RESERVED = 2
+
+
+@dataclass
+class Plan:
+    queries: list[str]
+    domains: list[str]
+    orientation: str = ""
+
+
+@dataclass
+class Outcome:
+    shortlist: list[Candidate]
+    excluded: list[dict[str, Any]]                 # retracted / hijacked: {title, doi, reason}
+    providers: dict[str, dict[str, Any]]          # name -> {status: ok|skipped|failed, found, note}
+    overview: dict[str, str] | None = None
+    total_found: int = 0
+    checked_updates: int = 0
+    notes: list[str] = field(default_factory=list)
+
+
+def choose_providers(domains: list[str], keys: dict[str, str]) -> dict[str, str]:
+    """name -> "" (run) or a reason it's skipped."""
+    d = set(domains)
+    return {
+        "openalex": "",
+        "europepmc": "" if d & {"biomedical", "social_behavioural"} or not d else "not this field",
+        "semanticscholar": "" if keys.get("s2") else "needs a free API key (Settings)",
+        "arxiv": "" if "physical_cs_math" in d else "not this field",
+    }
+
+
+def run(fetcher: Fetcher, plan: Plan, *, keys: dict[str, str], this_year: int, per_query: int = 8,
+        note: Callable[[str], None] = lambda _m: None, cancelled: Callable[[], bool] = lambda: False) -> Outcome:
+    chosen = choose_providers(plan.domains, keys)
+    report: dict[str, dict[str, Any]] = {n: {"status": "skipped", "found": 0, "note": why}
+                                         for n, why in chosen.items() if why}
+    active = [n for n, why in chosen.items() if not why]
+    note("Searching " + ", ".join(PROVIDER_NAMES[n] for n in active))
+
+    def one(name: str, qi: int, q: str) -> tuple[str, int, list[Candidate] | FetchError]:
+        try:
+            if name == "openalex":
+                res = P.openalex_search(fetcher, q, per_query, keys.get("openalex", ""))
+            elif name == "europepmc":
+                res = P.europepmc_search(fetcher, q, per_query)
+            elif name == "semanticscholar":
+                res = P.s2_search(fetcher, q, per_query, keys.get("s2", ""))
+            else:
+                res = P.arxiv_search(fetcher, q, min(per_query, 6))
+        except FetchError as e:
+            return name, qi, e
+        for c in res:
+            c.queries = [qi]
+        return name, qi, res
+
+    jobs = [(n, i, q) for n in active for i, q in enumerate(plan.queries)]
+    found: list[Candidate] = []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for name, _qi, res in pool.map(lambda a: one(*a), jobs):
+            r = report.setdefault(name, {"status": "ok", "found": 0, "note": ""})
+            if isinstance(res, FetchError):
+                if r["found"] == 0:
+                    r.update(status="failed", note=str(res))
+                continue
+            r.update(status="ok", note="")
+            r["found"] += len(res)
+            found += res
+    if cancelled():
+        return Outcome([], [], report)
+
+    merged = dedupe(found)
+    excluded = [{"title": c.title, "doi": c.doi, "reason": "retracted" if c.retracted else "journal suspected hijacked"}
+                for c in merged if c.retracted or c.hijacked]
+    pool_ = [c for c in merged if not (c.retracted or c.hijacked)]
+    ranked = sorted(pool_, key=lambda c: score(c, this_year), reverse=True)
+
+    picked: list[Candidate] = []
+    for qi in range(len(plan.queries)):
+        for c in [c for c in ranked if qi in c.queries][:PER_QUERY_RESERVED]:
+            if c not in picked:
+                picked.append(c)
+    for c in ranked:
+        if len(picked) >= SHORTLIST:
+            break
+        if c not in picked:
+            picked.append(c)
+    picked = picked[:SHORTLIST]
+
+    # Retractions, corrections and expressions of concern for the shortlist (Crossref, incl. Retraction Watch).
+    note(f"Checking {len(picked)} sources for retractions and corrections")
+    with_doi = [c for c in picked if norm_doi(c.doi)]
+    checked = 0
+    cr = {"status": "ok", "found": 0, "note": ""}
+
+    unchecked = 0
+    for c in with_doi:
+        if cancelled():
+            break
+        for attempt in (1, 2):
+            try:
+                c.updates = P.crossref_updates(fetcher, c.doi)
+                checked += 1
+                break
+            except FetchError as e:
+                if e.status == 404:  # not a Crossref DOI (e.g. DataCite): nothing to check
+                    break
+                if e.status == 429 and attempt == 1:
+                    time.sleep(2)
+                    continue
+                unchecked += 1
+                break
+    if unchecked:
+        cr["note"] = f"{unchecked} couldn't be checked (Crossref busy): look for retraction notices on those yourself"
+    cr["found"] = checked
+    report["crossref"] = cr
+    for c in list(picked):
+        if any(u["type"] == "retraction" for u in c.updates):
+            picked.remove(c)
+            excluded.append({"title": c.title, "doi": c.doi, "reason": "retracted"})
+
+    overview = None
+    if plan.orientation:
+        try:
+            overview = P.wikipedia_overview(fetcher, plan.orientation)
+            report["wikipedia"] = {"status": "ok", "found": 1 if overview else 0, "note": "background only, not evidence"}
+        except FetchError as e:
+            report["wikipedia"] = {"status": "failed", "found": 0, "note": str(e)}
+
+    return Outcome(picked, excluded, report, overview, total_found=len(merged), checked_updates=checked)

@@ -18,7 +18,7 @@ export interface HubModuleProps {
   theme?: "light" | "dark";
   /** Lets the hub open another app's view, e.g. navigate("momentum", "/habits"). */
   navigate?: (appId: string, path: string) => void;
-  /** View to open first: "home", "settings", "topic:<id>" or "question:<id>" (optionally ":frame" or ":predict"). */
+  /** View to open first: "home", "library", "settings", "topic:<id>" or "question:<id>" (optionally ":frame", ":predict" or ":research"). */
   initialView?: string;
 }
 

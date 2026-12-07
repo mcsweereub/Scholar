@@ -46,7 +46,7 @@ export function Spinner() {
 export const STAGES: { key: Stage; label: string; hint: string; ready: boolean }[] = [
   { key: "frame", label: "Frame", hint: "Sharpen the question and connect it to what you know", ready: true },
   { key: "predict", label: "Predict", hint: "Guess before you read", ready: true },
-  { key: "research", label: "Sources", hint: "Credible sources and what the evidence says", ready: false },
+  { key: "research", label: "Sources", hint: "Credible sources and what the evidence says", ready: true },
   { key: "do", label: "Do", hint: "Practical exercises", ready: false },
   { key: "recall", label: "Recall", hint: "Rebuild it from memory", ready: false },
   { key: "teach", label: "Teach", hint: "Explain it to someone new", ready: false },

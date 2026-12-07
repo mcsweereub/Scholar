@@ -5,7 +5,7 @@ about, and Scholar takes you through studying it properly: sharpening the questi
 read, credible sources (research papers first), practical exercises, recall and teaching. See
 [PLAN.md](PLAN.md) for the whole design and the principles behind it.
 
-**Built so far (stage 1 of 6):**
+**Built so far (stages 1–2 of 6):**
 
 1. **Ask.** A question, its topic (new or existing, with how well you know it), and three optional
    reflections: why it matters to you, what you already know or believe, what a good answer would let you do.
@@ -14,17 +14,34 @@ read, credible sources (research papers first), practical exercises, recall and 
    today"** warm-up (something to observe, try, list, sketch or ask, before any reading). You choose what to keep.
 3. **Predict.** You guess each answer and how sure you are (50–100 %), plus your overall answer, then **lock
    them in**. Locked predictions can't be edited, so comparing them with the evidence later is honest.
+4. **Sources.** Claude plans 4–6 searches (always one looking for evidence *against* the expected answer, and
+   one for systematic reviews). Scholar runs them against **OpenAlex** and **Europe PMC** (plus **arXiv** for
+   physics, maths and computing, and **Semantic Scholar** with a free key), merges duplicates, leaves out
+   retracted papers and suspected hijacked journals, and checks the shortlist with **Crossref** (Retraction
+   Watch data) for retractions, corrections and expressions of concern. Claude then reads only those
+   abstracts and writes what the evidence says: a summary, findings with their strength, disagreements, the
+   strongest opposing view, what the sources don't tell you, and a short **reading list** (start here + 2–4).
+   Every claim cites sources as S1, S2…; any id Claude invents is removed. Each source shows its **evidence
+   type** (systematic review, guideline, trial, observational, review, case report, opinion, preprint),
+   **warnings** (retracted, not peer-reviewed, company funding, correction issued, old) and citations per year.
+   Wikipedia gives background only and is never used as evidence. The **Library** collects every source.
+
+Search responses are cached for a week (Settings → Clear cached searches). No personal details are sent to any
+of these services. OpenAlex works without a key on a small shared daily budget; a free key (Settings) gives you
+your own.
 
 Topics hold what you know about the area; questions can have follow-ups (a question tree).
-Next: Sources (stage 2), then Do, Recall/Teach with spaced review, Answer, and links to Momentum.
+Next: Do (practical exercises, stage 3), then Recall/Teach with spaced review, Answer, and links to Momentum.
 
 It runs as a standalone Windows app and plugs into MyHub as a module, with the same hub contract as
 [Covr](../Covr), [Momentum](../Momentum) and the others.
 
 ```
 src/scholar/
-  store.py        SQLite: topics, questions (stages, framing, predictions), settings
-  prompts.py      what Claude is asked (frame), the answer schemas, the ground rules
+  store.py        SQLite: topics, questions (stages, framing, predictions, research), sources, settings
+  prompts.py      what Claude is asked (frame, plan, synthesise), the answer schemas, the ground rules
+  sources/        net.py (HTTP + week-long cache), providers.py (OpenAlex, Europe PMC, Semantic Scholar,
+                  arXiv, Crossref, Wikipedia), model.py (evidence tiers, flags, dedupe), search.py (run a plan)
   study.py        gathers the material, calls Claude, stores the result
   claude.py       runs your Claude Code headless: `claude -p`, no tools, --json-schema, usage to MyHub
   jobs.py         background jobs in two lanes (think, research)
@@ -32,7 +49,7 @@ src/scholar/
   desktop.py      `scholar-gui`: API on a free port + token, native pywebview window
   hubcontract.py  backend contract helper (copy of TheInformantGUI's; moves to hub-kit later)
 ui/               React + Vite: dist/ (standalone) and dist-module/ (hub module, React external)
-  src/views/      Learn (home), Topic, Question (Frame · Predict · later stages), Settings
+  src/views/      Learn (home), Topic, Question (Frame · Predict · Sources · later stages), Library, Settings
 manifest.json     hub contract: how to start the backend and where the module / iframe UI is
 ```
 

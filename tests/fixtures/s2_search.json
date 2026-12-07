@@ -1,0 +1,4 @@
+{"total": 2, "offset": 0, "data": [
+ {"paperId": "abc123", "externalIds": {"DOI": "10.1016/0031-9384(94)90266-6"}, "title": "Impact of naps and caffeine on extended nocturnal performance", "abstract": null, "year": 1994, "venue": "Physiology & Behavior", "journal": {"name": "Physiology & Behavior"}, "citationCount": 80, "influentialCitationCount": 4, "publicationTypes": ["JournalArticle"], "openAccessPdf": null, "tldr": {"text": "Naps and caffeine both helped night-time performance."}},
+ {"paperId": "def456", "externalIds": {"ArXiv": "2101.00001"}, "title": "A meta-analysis of daytime napping and cognitive performance", "abstract": "We pooled 30 studies of daytime naps.", "year": 2021, "venue": "arXiv.org", "journal": null, "citationCount": 12, "influentialCitationCount": 1, "publicationTypes": ["MetaAnalysis", "Review"], "openAccessPdf": {"url": "https://arxiv.org/pdf/2101.00001"}, "tldr": null}
+]}

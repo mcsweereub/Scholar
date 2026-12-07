@@ -54,12 +54,50 @@ CREATE TABLE IF NOT EXISTS questions (
   overall_guess TEXT NOT NULL DEFAULT '',
   overall_confidence INTEGER,                -- 50..100 (%)
   predicted_at TEXT,                         -- set when locked: no edits after
+  research TEXT NOT NULL DEFAULT '',         -- JSON: the last search (plan, provider report, exclusions, overview)
+  synthesis TEXT NOT NULL DEFAULT '',        -- JSON: prompts.Synthesis, ids already checked against the sources sent
   answer TEXT NOT NULL DEFAULT '',
   answered_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS questions_topic ON questions(topic_id);
+CREATE TABLE IF NOT EXISTS sources (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,                  -- doi:<doi> or <provider>:<id>
+  doi TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  year INTEGER,
+  authors TEXT NOT NULL DEFAULT '',
+  venue TEXT NOT NULL DEFAULT '',
+  venue_type TEXT NOT NULL DEFAULT '',
+  pub_types TEXT NOT NULL DEFAULT '[]',      -- JSON
+  tier TEXT NOT NULL DEFAULT 'unknown',      -- sources.model.TIERS
+  tier_by TEXT NOT NULL DEFAULT 'metadata',  -- metadata | claude (classified from the abstract)
+  abstract TEXT NOT NULL DEFAULT '',
+  tldr TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  oa_url TEXT NOT NULL DEFAULT '',
+  cited_by INTEGER,
+  influential INTEGER,
+  percentile REAL,
+  updates TEXT NOT NULL DEFAULT '[]',        -- JSON: Crossref updated-by notices
+  flags TEXT NOT NULL DEFAULT '[]',          -- JSON: [{code, kind, label}]
+  funders TEXT NOT NULL DEFAULT '[]',        -- JSON
+  providers TEXT NOT NULL DEFAULT '[]',      -- JSON
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS question_sources (
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,                       -- S1, S2... as Claude saw it for this question
+  rank INTEGER NOT NULL DEFAULT 0,
+  queries TEXT NOT NULL DEFAULT '[]',        -- JSON: which searches found it
+  appraisal TEXT NOT NULL DEFAULT '',        -- JSON: prompts.Appraisal (design, who, relevance, caveat)
+  PRIMARY KEY (question_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS qs_source ON question_sources(source_id);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -74,9 +112,19 @@ INSERT OR IGNORE INTO meta(key, value) VALUES ('revision', 0);
 DEFAULT_SETTINGS: dict[str, Any] = {
     "model": "",              # Claude model; "" = the default (MyHub's HUB_CLAUDE_MODEL wins over both)
     "spelling": "british",    # british | american
+    "openalex_key": "",       # free key (openalex.org/settings/api): $1/day instead of a shared $0.10
+    "s2_key": "",             # free Semantic Scholar key; without one Semantic Scholar is skipped
 }
+SECRET_SETTINGS = ("openalex_key", "s2_key")
 
-JSON_COLS = {"frame": None, "sub_questions": [], "predictions": []}
+# Columns added after a table was first created: (table, column, definition).
+MIGRATIONS = [
+    ("questions", "research", "TEXT NOT NULL DEFAULT ''"),
+    ("questions", "synthesis", "TEXT NOT NULL DEFAULT ''"),
+]
+SOURCE_JSON = ("pub_types", "updates", "flags", "funders", "providers")
+
+JSON_COLS = {"frame": None, "sub_questions": [], "predictions": [], "research": None, "synthesis": None}
 
 
 def now() -> str:
@@ -106,8 +154,15 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA busy_timeout=5000")
         self.db.execute("PRAGMA foreign_keys=ON")
+        self._migrate()
         self.db.executescript(SCHEMA)
         self.db.commit()
+
+    def _migrate(self) -> None:
+        for table, col, definition in MIGRATIONS:
+            cols = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            if cols and col not in cols:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
 
     def close(self) -> None:
         with self.lock:
@@ -207,7 +262,7 @@ class Store:
 
     def update_question(self, qid: int, values: dict[str, Any]) -> dict[str, Any] | None:
         allowed = {"title", "stage", "why", "known", "goal", "frame", "sub_questions", "predictions", "overall_guess",
-                   "overall_confidence", "predicted_at", "answer", "answered_at", "topic_id", "text"}
+                   "overall_confidence", "predicted_at", "answer", "answered_at", "topic_id", "text", "research", "synthesis"}
         out: dict[str, Any] = {}
         for k, v in values.items():
             if k not in allowed:
@@ -220,3 +275,91 @@ class Store:
 
     def delete_question(self, qid: int) -> None:
         self.write("DELETE FROM questions WHERE id = ?", (qid,))
+
+    # -- sources -------------------------------------------------------------------------------
+    @staticmethod
+    def _source(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not row:
+            return None
+        for col in SOURCE_JSON + ("queries",):
+            if col in row:
+                try:
+                    row[col] = json.loads(row[col] or "[]")
+                except json.JSONDecodeError:
+                    row[col] = []
+        if "appraisal" in row:
+            try:
+                row["appraisal"] = json.loads(row["appraisal"]) if row["appraisal"] else None
+            except json.JSONDecodeError:
+                row["appraisal"] = None
+        return row
+
+    def upsert_source(self, values: dict[str, Any]) -> int:
+        """Insert or refresh a source by key; returns its id. A tier Claude classified is kept unless the
+        metadata now gives one."""
+        cols = ["doi", "title", "year", "authors", "venue", "venue_type", "pub_types", "tier", "abstract", "tldr", "url",
+                "oa_url", "cited_by", "influential", "percentile", "updates", "flags", "funders", "providers"]
+        v = {c: (json.dumps(values.get(c) or []) if c in SOURCE_JSON else values.get(c)) for c in cols}
+        for c in ("doi", "authors", "venue", "venue_type", "abstract", "tldr", "url", "oa_url"):
+            v[c] = v[c] or ""
+        v["tier"] = v["tier"] or "unknown"
+        t = now()
+        with self.lock:
+            old = self.one("SELECT id, tier, tier_by FROM sources WHERE key = ?", (values["key"],))
+            if old:
+                if v["tier"] == "unknown" and old["tier_by"] == "claude":
+                    v["tier"] = old["tier"]
+                sets = ", ".join(f"{c} = ?" for c in cols)
+                self.write(f"UPDATE sources SET {sets}, updated_at = ? WHERE id = ?", [*v.values(), t, old["id"]])
+                return int(old["id"])
+            names = ", ".join(["key", *cols, "created_at", "updated_at"])
+            marks = ", ".join("?" * (len(cols) + 3))
+            return self.write(f"INSERT INTO sources({names}) VALUES ({marks})", [values["key"], *v.values(), t, t])
+
+    def set_source_tier(self, source_id: int, tier: str) -> None:
+        self.write("UPDATE sources SET tier = ?, tier_by = 'claude' WHERE id = ? AND tier = 'unknown'", (tier, source_id))
+
+    def link_sources(self, qid: int, links: list[dict[str, Any]]) -> None:
+        """Replace the question's sources: [{source_id, label, rank, queries}]."""
+        with self.lock:
+            self.db.execute("DELETE FROM question_sources WHERE question_id = ?", (qid,))
+            self.db.executemany(
+                "INSERT INTO question_sources(question_id, source_id, label, rank, queries) VALUES (?, ?, ?, ?, ?)",
+                [(qid, x["source_id"], x["label"], x["rank"], json.dumps(x.get("queries") or [])) for x in links])
+            self.db.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
+            self.db.commit()
+
+    def set_appraisal(self, qid: int, source_id: int, appraisal: dict[str, Any]) -> None:
+        self.write("UPDATE question_sources SET appraisal = ? WHERE question_id = ? AND source_id = ?",
+                   (json.dumps(appraisal), qid, source_id))
+
+    def question_sources(self, qid: int) -> list[dict[str, Any]]:
+        rows = self.all("SELECT s.*, qs.label, qs.rank, qs.queries, qs.appraisal FROM question_sources qs"
+                        " JOIN sources s ON s.id = qs.source_id WHERE qs.question_id = ? ORDER BY qs.rank", (qid,))
+        return [self._source(r) for r in rows]  # type: ignore[misc]
+
+    def source(self, source_id: int) -> dict[str, Any] | None:
+        return self._source(self.one("SELECT * FROM sources WHERE id = ?", (source_id,)))
+
+    def source_questions(self, source_id: int) -> list[dict[str, Any]]:
+        return self.all("SELECT q.id, q.title, q.text, qs.label, t.name AS topic_name FROM question_sources qs"
+                        " JOIN questions q ON q.id = qs.question_id JOIN topics t ON t.id = q.topic_id"
+                        " WHERE qs.source_id = ? ORDER BY q.updated_at DESC", (source_id,))
+
+    def library(self, topic_id: int | None = None, tier: str | None = None, text: str = "") -> list[dict[str, Any]]:
+        """Every source linked to a question, with the topics and number of questions that use it."""
+        where, params = [], []
+        if topic_id is not None:
+            where.append("q.topic_id = ?")
+            params.append(topic_id)
+        if tier:
+            where.append("s.tier = ?")
+            params.append(tier)
+        if text.strip():
+            where.append("(s.title LIKE ? OR s.authors LIKE ? OR s.venue LIKE ?)")
+            params += [f"%{text.strip()}%"] * 3
+        sql = ("SELECT s.*, COUNT(DISTINCT q.id) AS used_by, GROUP_CONCAT(DISTINCT t.name) AS topics FROM sources s"
+               " JOIN question_sources qs ON qs.source_id = s.id JOIN questions q ON q.id = qs.question_id"
+               " JOIN topics t ON t.id = q.topic_id" + (" WHERE " + " AND ".join(where) if where else "")
+               + " GROUP BY s.id ORDER BY s.updated_at DESC LIMIT 500")
+        return [self._source(r) for r in self.all(sql, params)]  # type: ignore[misc]

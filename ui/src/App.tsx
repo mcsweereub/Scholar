@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "./api";
 import type { Status, Topic } from "./types";
 import { HomeView } from "./views/HomeView";
+import { LibraryView } from "./views/LibraryView";
 import { QuestionView } from "./views/QuestionView";
 import { SettingsView } from "./views/SettingsView";
 import { TopicView } from "./views/TopicView";
 
-export type View = "home" | "topic" | "question" | "settings";
+export type View = "home" | "topic" | "question" | "library" | "settings";
 
 /** Shared across views. `version` bumps whenever data changes (here, or when a background job
  *  finishes, noticed by polling the backend), so every view reloads. */
@@ -24,7 +25,7 @@ const POLL_MS = 3000;
 function parseView(v?: string): { view: View; id: number | null; tab?: string } {
   const m = /^(topic|question):(\d+)(?::(\w+))?$/.exec(v ?? "");
   if (m) return { view: m[1] as View, id: Number(m[2]), tab: m[3] };
-  return { view: v === "settings" ? "settings" : "home", id: null };
+  return { view: v === "settings" || v === "library" ? v : "home", id: null };
 }
 
 export function App({ navigate, initialView }: { navigate?: (appId: string, path: string) => void; initialView?: string }) {
@@ -123,6 +124,12 @@ export function App({ navigate, initialView }: { navigate?: (appId: string, path
           ))}
         </ul>
         <div className="sch-nav-group sch-mt">
+          <button className={view === "library" ? "on" : ""} onClick={() => shell.go("library")}>
+            Library
+            {status ? <span className="sch-nav-n">{status.counts.sources}</span> : null}
+          </button>
+        </div>
+        <div className="sch-nav-group">
           <button className={view === "settings" ? "on" : ""} onClick={() => shell.go("settings")}>
             Settings
           </button>
@@ -151,6 +158,7 @@ export function App({ navigate, initialView }: { navigate?: (appId: string, path
             {view === "home" && <HomeView shell={shell} />}
             {view === "topic" && id != null && <TopicView key={id} shell={shell} topicId={id} />}
             {view === "question" && id != null && <QuestionView key={id} shell={shell} questionId={id} initialTab={initial.view === "question" && initial.id === id ? initial.tab : undefined} />}
+            {view === "library" && <LibraryView shell={shell} />}
             {view === "settings" && <SettingsView shell={shell} />}
           </>
         )}
