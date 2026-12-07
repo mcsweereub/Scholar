@@ -1,0 +1,71 @@
+# Scholar
+
+Learn from your own questions, with your own Claude Code. You pick a topic and a question you actually care
+about, and Scholar takes you through studying it properly: sharpening the question, predicting before you
+read, credible sources (research papers first), practical exercises, recall and teaching. See
+[PLAN.md](PLAN.md) for the whole design and the principles behind it.
+
+**Built so far (stage 1 of 6):**
+
+1. **Ask.** A question, its topic (new or existing, with how well you know it), and three optional
+   reflections: why it matters to you, what you already know or believe, what a good answer would let you do.
+2. **Frame.** Claude sharpens the question *without answering it*: 2–3 better wordings, smaller questions to
+   work through, links to what you already know, words you'll meet, prediction prompts, and a **"Do this
+   today"** warm-up (something to observe, try, list, sketch or ask, before any reading). You choose what to keep.
+3. **Predict.** You guess each answer and how sure you are (50–100 %), plus your overall answer, then **lock
+   them in**. Locked predictions can't be edited, so comparing them with the evidence later is honest.
+
+Topics hold what you know about the area; questions can have follow-ups (a question tree).
+Next: Sources (stage 2), then Do, Recall/Teach with spaced review, Answer, and links to Momentum.
+
+It runs as a standalone Windows app and plugs into MyHub as a module, with the same hub contract as
+[Covr](../Covr), [Momentum](../Momentum) and the others.
+
+```
+src/scholar/
+  store.py        SQLite: topics, questions (stages, framing, predictions), settings
+  prompts.py      what Claude is asked (frame), the answer schemas, the ground rules
+  study.py        gathers the material, calls Claude, stores the result
+  claude.py       runs your Claude Code headless: `claude -p`, no tools, --json-schema, usage to MyHub
+  jobs.py         background jobs in two lanes (think, research)
+  api/app.py      FastAPI; api/serve.py = `scholar-api --port N` (what the hub starts)
+  desktop.py      `scholar-gui`: API on a free port + token, native pywebview window
+  hubcontract.py  backend contract helper (copy of TheInformantGUI's; moves to hub-kit later)
+ui/               React + Vite: dist/ (standalone) and dist-module/ (hub module, React external)
+  src/views/      Learn (home), Topic, Question (Frame · Predict · later stages), Settings
+manifest.json     hub contract: how to start the backend and where the module / iframe UI is
+```
+
+## Run
+
+You need [uv](https://docs.astral.sh/uv/), Node.js 20+ and [Claude Code](https://claude.com/claude-code),
+signed in with your Claude account.
+
+```powershell
+uv sync
+cd ui; npm install; npm run build; cd ..
+uv run scholar-gui                   # the desktop app
+```
+
+In MyHub: **Add module**, then pick this folder.
+
+Development (live reload):
+```powershell
+uv run scholar-api --dev             # port 8774; prints a link with a fresh session token
+cd ui; npm run dev                   # then open that link (http://localhost:5173/#token=...)
+```
+
+Tests: `uv run pytest`. Lint: `uv run ruff check src tests`.
+
+## Claude Code
+
+Scholar runs your installed Claude Code (`claude -p`) with **every tool and MCP server switched off**, in an
+empty temp folder, with `ANTHROPIC_API_KEY` removed from its environment. So it uses your Claude plan, not
+the API, and it can only read what Scholar sends it and reply in the requested JSON shape.
+
+- Model: MyHub's per-module choice (`HUB_CLAUDE_MODEL`) wins, then Settings, then Opus 5.5.
+- Each call adds one line of token counts to MyHub's usage meter (`HUB_USAGE_FILE`). Never the content.
+- `CLAUDE_CLI` points at `claude.exe` if it isn't found. `SCHOLAR_CLAUDE_TIMEOUT` (seconds, default 600)
+  bounds one call.
+
+Your data is in `.scholar_data/scholar.sqlite3` (`SCHOLAR_DATA_DIR` moves it).

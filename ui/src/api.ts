@@ -1,0 +1,91 @@
+import { createContext, useContext } from "react";
+import type { Job, Level, Prediction, Question, Settings, Status, SystemInfo, Topic } from "./types";
+
+type Query = Record<string, string | number | boolean | null | undefined>;
+
+function qs(q?: Query): string {
+  if (!q) return "";
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+export interface NewQuestion {
+  topic_id?: number;
+  topic_name?: string;
+  level?: Level;
+  text: string;
+  why?: string;
+  known?: string;
+  goal?: string;
+  parent_id?: number | null;
+}
+
+export interface QuestionDetail {
+  question: Question;
+  topic: Topic;
+  parent: Question | null;
+  children: Question[];
+  jobs: Job[];
+}
+
+export function createApi(base: string, token?: string) {
+  const headers: Record<string, string> = token ? { "X-Hub-Token": token } : {};
+
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const r = await fetch(base + path, {
+      method,
+      headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!r.ok) {
+      let msg = (await r.text()).slice(0, 400);
+      try {
+        const j = JSON.parse(msg);
+        const d = j.detail;
+        msg = typeof d === "string" ? d : Array.isArray(d) ? d.map((e: { msg: string; loc?: string[] }) => `${e.loc?.slice(-1)[0] ?? ""}: ${e.msg}`).join("; ") : msg;
+      } catch {
+        /* not JSON */
+      }
+      throw new Error(msg || `${r.status}`);
+    }
+    return r.json() as Promise<T>;
+  }
+  const get = <T,>(path: string, q?: Query) => call<T>("GET", path + qs(q));
+  type JobRes = { job: Job };
+
+  return {
+    status: () => get<Status>("/api/status"),
+    system: () => get<SystemInfo>("/api/system"),
+    saveSettings: (s: Partial<Settings>) => call<{ settings: Settings }>("PUT", "/api/settings", s),
+
+    topics: () => get<{ topics: Topic[] }>("/api/topics"),
+    addTopic: (t: { name: string; description?: string; prior_knowledge?: string; level?: Level }) => call<{ topic: Topic }>("POST", "/api/topics", t),
+    topic: (id: number) => get<{ topic: Topic; questions: Question[] }>(`/api/topics/${id}`),
+    updateTopic: (id: number, t: Partial<Pick<Topic, "name" | "description" | "prior_knowledge" | "level">>) => call<{ topic: Topic }>("PUT", `/api/topics/${id}`, t),
+    deleteTopic: (id: number) => call<{ ok: boolean }>("DELETE", `/api/topics/${id}`),
+
+    questions: (topic_id?: number) => get<{ questions: Question[] }>("/api/questions", { topic_id }),
+    addQuestion: (q: NewQuestion) => call<{ question: Question; topic: Topic }>("POST", "/api/questions", q),
+    question: (id: number) => get<QuestionDetail>(`/api/questions/${id}`),
+    updateQuestion: (id: number, q: Partial<Pick<Question, "title" | "why" | "known" | "goal" | "topic_id">>) => call<{ question: Question }>("PUT", `/api/questions/${id}`, q),
+    deleteQuestion: (id: number) => call<{ ok: boolean }>("DELETE", `/api/questions/${id}`),
+    frame: (id: number) => call<JobRes>("POST", `/api/questions/${id}/frame`),
+    applyFrame: (id: number, body: { title: string; sub_questions: string[]; predictions: string[] }) => call<{ question: Question }>("POST", `/api/questions/${id}/frame/apply`, body),
+    savePredictions: (id: number, body: { predictions: Prediction[]; overall_guess: string; overall_confidence: number | null }) =>
+      call<{ question: Question }>("PUT", `/api/questions/${id}/predictions`, body),
+    lockPredictions: (id: number) => call<{ question: Question }>("POST", `/api/questions/${id}/predictions/lock`),
+
+    job: (id: string) => get<{ job: Job }>(`/api/jobs/${id}`),
+    cancelJob: (id: string) => call<{ ok: boolean }>("POST", `/api/jobs/${id}/cancel`),
+  };
+}
+
+export type Api = ReturnType<typeof createApi>;
+export const ApiContext = createContext<Api | null>(null);
+export function useApi(): Api {
+  const api = useContext(ApiContext);
+  if (!api) throw new Error("ApiContext missing");
+  return api;
+}
