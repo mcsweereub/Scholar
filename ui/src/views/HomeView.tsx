@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../api";
 import type { Shell } from "../App";
-import type { CardCounts, Question, TodayExercise } from "../types";
+import type { Calibration, CardCounts, Question, TodayExercise } from "../types";
+import { calibrationText } from "./AnswerTab";
 import { KIND } from "./DoTab";
 import { PageHead, StageBadge, timeAgo } from "../ui";
 import { NewQuestion } from "./NewQuestion";
@@ -17,7 +18,7 @@ const PRINCIPLES = [
 export function HomeView({ shell }: { shell: Shell }) {
   const api = useApi();
   const [questions, setQuestions] = useState<Question[]>([]);
-  const [today, setToday] = useState<{ today: string; cards: CardCounts; reviewed_today: number; exercises: TodayExercise[] } | null>(null);
+  const [today, setToday] = useState<{ today: string; cards: CardCounts; reviewed_today: number; exercises: TodayExercise[]; calibration: Calibration | null; answered: number } | null>(null);
   useEffect(() => {
     api.questions().then((r) => setQuestions(r.questions), () => undefined);
     api.today().then(setToday, () => undefined);
@@ -97,6 +98,15 @@ export function HomeView({ shell }: { shell: Shell }) {
                   </li>
                 ))}
               </ul>
+            </section>
+          )}
+          {today?.calibration && (
+            <section className="sch-card">
+              <h2>How good are your guesses?</h2>
+              <p className="sch-small">{calibrationText(today.calibration)}</p>
+              <p className="sch-muted sch-small">
+                From {today.calibration.n} prediction{today.calibration.n === 1 ? "" : "s"} across {today.answered} answered question{today.answered === 1 ? "" : "s"}. It sharpens as you answer more.
+              </p>
             </section>
           )}
           <section className="sch-card sch-principles">

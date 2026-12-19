@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS topics (
   description TEXT NOT NULL DEFAULT '',
   prior_knowledge TEXT NOT NULL DEFAULT '',  -- what you already know or believe about the area
   level TEXT NOT NULL DEFAULT 'new',         -- new | some | solid
+  plan TEXT NOT NULL DEFAULT '',             -- JSON study plan: when, where, minutes, days, habit_id, habit_name
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -67,6 +68,7 @@ CREATE TABLE IF NOT EXISTS questions (
   predicted_at TEXT,                         -- set when locked: no edits after
   research TEXT NOT NULL DEFAULT '',         -- JSON: the last search (plan, provider report, exclusions, overview)
   synthesis TEXT NOT NULL DEFAULT '',        -- JSON: prompts.Synthesis, ids already checked against the sources sent
+  answer_review TEXT NOT NULL DEFAULT '',    -- JSON: prompts.AnswerReview + calibration: your answer vs your predictions
   answer TEXT NOT NULL DEFAULT '',
   answered_at TEXT,
   created_at TEXT NOT NULL,
@@ -198,13 +200,19 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "spelling": "british",    # british | american
     "openalex_key": "",       # free key (openalex.org/settings/api): $1/day instead of a shared $0.10
     "s2_key": "",             # free Semantic Scholar key; without one Semantic Scholar is skipped
+    "tavily_key": "",         # Tavily key (tavily.com, ~1,000 free searches a month) for web pages
+    "web_sources": False,     # add a few web pages (tier "web", never research) to the shortlist
+    "momentum_dir": "",       # Momentum's project folder (its CLI); "" = Momentum links off
+    "momentum_auto": False,   # log a finished exercise's minutes to the topic's habit
 }
-SECRET_SETTINGS = ("openalex_key", "s2_key")
+SECRET_SETTINGS = ("openalex_key", "s2_key", "tavily_key")
 
 # Columns added after a table was first created: (table, column, definition).
 MIGRATIONS = [
     ("questions", "research", "TEXT NOT NULL DEFAULT ''"),
     ("questions", "synthesis", "TEXT NOT NULL DEFAULT ''"),
+    ("questions", "answer_review", "TEXT NOT NULL DEFAULT ''"),
+    ("topics", "plan", "TEXT NOT NULL DEFAULT ''"),
 ]
 SOURCE_JSON = ("pub_types", "updates", "flags", "funders", "providers")
 
@@ -212,7 +220,7 @@ EXERCISE_JSON = {"steps": [], "materials": [], "sources": [], "feedback": None}
 EXERCISE_COLS = ("position", "origin", "kind", "title", "why", "steps", "materials", "minutes", "difficulty", "check_text",
                  "solution", "sources", "status", "planned_for", "did", "result", "logged_at", "feedback")
 
-JSON_COLS = {"frame": None, "sub_questions": [], "predictions": [], "research": None, "synthesis": None}
+JSON_COLS = {"frame": None, "sub_questions": [], "predictions": [], "research": None, "synthesis": None, "answer_review": None}
 
 
 def now() -> str:
@@ -231,6 +239,10 @@ def _decode(row: dict[str, Any], cols: dict[str, Any]) -> dict[str, Any]:
 
 def _exercise(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return _decode(row, EXERCISE_JSON) if row else None
+
+
+def _topic(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    return _decode(row, {"plan": None}) if row else None
 
 
 def _question(row: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -310,18 +322,18 @@ class Store:
 
     # -- topics --------------------------------------------------------------------------------
     def topics(self) -> list[dict[str, Any]]:
-        return self.all(
+        return [_topic(r) for r in self.all(
             "SELECT t.*, COUNT(q.id) AS questions,"
             " SUM(CASE WHEN q.stage = 'answered' THEN 1 ELSE 0 END) AS answered,"
             " MAX(q.updated_at) AS last_studied"
             " FROM topics t LEFT JOIN questions q ON q.topic_id = t.id"
-            " GROUP BY t.id ORDER BY COALESCE(MAX(q.updated_at), t.updated_at) DESC")
+            " GROUP BY t.id ORDER BY COALESCE(MAX(q.updated_at), t.updated_at) DESC")]  # type: ignore[misc]
 
     def topic(self, topic_id: int) -> dict[str, Any] | None:
-        return self.one("SELECT * FROM topics WHERE id = ?", (topic_id,))
+        return _topic(self.one("SELECT * FROM topics WHERE id = ?", (topic_id,)))
 
     def topic_by_name(self, name: str) -> dict[str, Any] | None:
-        return self.one("SELECT * FROM topics WHERE name = ? COLLATE NOCASE", (name.strip(),))
+        return _topic(self.one("SELECT * FROM topics WHERE name = ? COLLATE NOCASE", (name.strip(),)))
 
     def add_topic(self, name: str, description: str = "", prior_knowledge: str = "", level: str = "new") -> dict[str, Any]:
         if level not in LEVELS:
@@ -332,7 +344,9 @@ class Store:
         return self.topic(tid) or {}
 
     def update_topic(self, topic_id: int, values: dict[str, Any]) -> dict[str, Any] | None:
-        values = {k: v for k, v in values.items() if k in ("name", "description", "prior_knowledge", "level")}
+        values = {k: v for k, v in values.items() if k in ("name", "description", "prior_knowledge", "level", "plan")}
+        if "plan" in values:
+            values["plan"] = json.dumps(values["plan"]) if values["plan"] else ""
         self._update("topics", topic_id, values)
         return self.topic(topic_id)
 
@@ -359,7 +373,8 @@ class Store:
 
     def update_question(self, qid: int, values: dict[str, Any]) -> dict[str, Any] | None:
         allowed = {"title", "stage", "why", "known", "goal", "frame", "sub_questions", "predictions", "overall_guess",
-                   "overall_confidence", "predicted_at", "answer", "answered_at", "topic_id", "text", "research", "synthesis"}
+                   "overall_confidence", "predicted_at", "answer", "answered_at", "topic_id", "text", "research", "synthesis",
+               "answer_review"}
         out: dict[str, Any] = {}
         for k, v in values.items():
             if k not in allowed:
@@ -611,6 +626,14 @@ class Store:
     def reviewed_on(self, day: str) -> int:
         r = self.one("SELECT COUNT(*) AS n FROM reviews WHERE substr(reviewed_at, 1, 10) = ?", (day,))
         return int(r["n"]) if r else 0
+
+    def planned_exercises(self, today: str) -> list[dict[str, Any]]:
+        """Exercises in progress, or planned for today or earlier and not yet done."""
+        return self.all(
+            "SELECT e.id, e.title, e.kind, e.status, e.planned_for, e.minutes, e.question_id, q.title AS question_title,"
+            " q.text AS question_text FROM exercises e JOIN questions q ON q.id = e.question_id"
+            " WHERE e.status IN ('suggested', 'doing') AND (e.status = 'doing' OR (e.planned_for IS NOT NULL AND e.planned_for <= ?))"
+            " ORDER BY (e.planned_for IS NULL), e.planned_for, e.id LIMIT 30", (today,))
 
     # -- notifications (read by MyHub) ---------------------------------------------------------
     def notify(self, key: str, title: str, body: str = "") -> None:

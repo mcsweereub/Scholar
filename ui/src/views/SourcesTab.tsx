@@ -15,7 +15,7 @@ const CONSENSUS: Record<Synthesis["consensus"], { label: string; hint: string }>
 
 const ROLE: Record<string, string> = { start_here: "Start here", core: "Core", opposing: "The other side", practical: "Practical", background: "Background" };
 const ANGLE: Record<string, string> = { core: "Plain", technical: "Technical", contrasting: "Looking for the other side", review: "Reviews" };
-const PROVIDERS: Record<string, string> = { openalex: "OpenAlex", europepmc: "Europe PMC", semanticscholar: "Semantic Scholar", arxiv: "arXiv", crossref: "Crossref (retractions)", wikipedia: "Wikipedia" };
+const PROVIDERS: Record<string, string> = { openalex: "OpenAlex", europepmc: "Europe PMC", semanticscholar: "Semantic Scholar", arxiv: "arXiv", web: "Web (Tavily)", crossref: "Crossref (retractions)", wikipedia: "Wikipedia" };
 
 export function SourcesTab({ ctx }: { ctx: QCtx }) {
   const api = useApi();

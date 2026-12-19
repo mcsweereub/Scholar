@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import APP_ID, claude, srs, study
+from .. import momentum as mo
 from .. import settings as paths
 from ..hubcontract import HubGuard, SecurityHeaders
 from ..jobs import Job, JobError, Jobs, QueueFull
@@ -40,6 +41,26 @@ class SettingsIn(Strict):
     spelling: Literal["british", "american"] | None = None
     openalex_key: str | None = Field(default=None, pattern=KEY_RX)  # "" clears it
     s2_key: str | None = Field(default=None, pattern=KEY_RX)
+    tavily_key: str | None = Field(default=None, pattern=KEY_RX)
+    web_sources: bool | None = None
+    momentum_dir: str | None = Field(default=None, max_length=400)  # checked: must hold Momentum's pyproject.toml
+    momentum_auto: bool | None = None
+
+
+Day = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+class PlanIn(Strict):
+    """A topic's study plan (implementation intention): when and where you'll study, for how long, on which days."""
+    when: str = Field(default="", max_length=120)    # "after my morning coffee", "7:30"
+    where: str = Field(default="", max_length=120)   # "at the kitchen table"
+    minutes: int = Field(default=20, ge=5, le=240)
+    days: list[Day] = Field(default_factory=lambda: ["mon", "tue", "wed", "thu", "fri"], max_length=7)
+
+
+class PlanLogIn(Strict):
+    minutes: int = Field(ge=1, le=600)
+    note: str = Field(default="", max_length=200)
 
 
 class ResearchIn(Strict):
@@ -132,6 +153,7 @@ class LogIn(Strict):
     did: str = Field(default="", max_length=6_000)
     result: str = Field(default="", max_length=6_000)
     feedback: bool = True  # ask Claude for feedback straight away
+    minutes: int | None = Field(default=None, ge=1, le=600)  # time it took (logged to Momentum when that's on)
 
 
 class AttemptIn(Strict):
@@ -159,6 +181,20 @@ class CheckIn(Strict):
     answer: str = Field(min_length=1, max_length=4_000)
 
 
+class AnswerIn(Strict):
+    answer: str = Field(max_length=20_000)
+    review: bool = False  # also ask Claude to compare it with your predictions
+
+
+class FollowUpIn(Strict):
+    text: str = Field(min_length=3, max_length=500)
+    why: str = Field(default="", max_length=4_000)
+
+
+class FollowUpsIn(Strict):
+    questions: list[FollowUpIn] = Field(min_length=1, max_length=6)
+
+
 def _clean(items: list[str], limit: int = 500) -> list[str]:
     out: list[str] = []
     for s in items:
@@ -177,13 +213,24 @@ def public_settings(s: dict[str, Any]) -> dict[str, Any]:
 
 def create_app(store: Store, *, token: str, origins: list[str] | None = None, docs: bool = False,
                static_dir: Path | None = None, complete=None, jobs: Jobs | None = None, today=None,
-               fetcher: Fetcher | None = None):
+               fetcher: Fetcher | None = None, momentum=None):
     """`complete`: the Claude call (claude.complete; tests pass a fake). `today`: a date function.
-    `fetcher`: HTTP for the source searches (tests pass one over recorded responses)."""
+    `fetcher`: HTTP for the source searches (tests pass one over recorded responses).
+    `momentum`: momentum_dir -> runner for Momentum's CLI (momentum.cli_runner; tests pass a fake)."""
     complete_fn = complete or claude.complete
     fetcher_ = fetcher or Fetcher(paths.data_dir() / "cache")
     job_runner = jobs or Jobs()
     today_fn = today or date.today
+    momentum_fn = momentum or mo.cli_runner
+
+    def momentum_run():
+        d = store.settings().get("momentum_dir", "")
+        if not d:
+            raise HTTPException(409, "Set Momentum's folder in Settings first.")
+        try:
+            return momentum_fn(d)
+        except mo.MomentumError as e:
+            raise HTTPException(409, str(e)) from e
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -250,6 +297,11 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
 
     @app.put("/api/settings")
     def put_settings(body: SettingsIn) -> dict[str, Any]:
+        if body.momentum_dir:
+            try:
+                body.momentum_dir = str(mo.check_dir(body.momentum_dir.strip()))
+            except mo.MomentumError as e:
+                raise HTTPException(422, str(e)) from e
         return {"settings": public_settings(store.save_settings(body.model_dump(exclude_none=True)))}
 
     # -- topics --------------------------------------------------------------------------------
@@ -277,6 +329,50 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
                 raise HTTPException(409, "You already have a topic with that name.")
             patch["name"] = patch["name"].strip()
         return {"topic": store.update_topic(topic_id, patch)}
+
+    # -- study plan + Momentum ------------------------------------------------------------------
+    @app.put("/api/topics/{topic_id}/plan")
+    def put_plan(topic_id: int, body: PlanIn) -> dict[str, Any]:
+        t = topic_or_404(topic_id)
+        old = t.get("plan") or {}
+        plan = {**body.model_dump(), "when": body.when.strip(), "where": body.where.strip(),
+                "habit_id": old.get("habit_id"), "habit_name": old.get("habit_name", "")}
+        return {"topic": store.update_topic(topic_id, {"plan": plan})}
+
+    @app.post("/api/topics/{topic_id}/plan/habit")
+    def plan_habit(topic_id: int) -> dict[str, Any]:
+        """Create the plan's habit in Momentum ('Study <topic>', a duration target on the plan's days)."""
+        t = topic_or_404(topic_id)
+        plan = t.get("plan") or {}
+        if not plan:
+            raise HTTPException(409, "Save a study plan first.")
+        if plan.get("habit_id"):
+            raise HTTPException(409, "This plan already has a habit in Momentum.")
+        run = momentum_run()
+        try:
+            link = mo.add_habit(run, t, plan)
+        except mo.MomentumError as e:
+            raise HTTPException(502, str(e)) from e
+        return {"topic": store.update_topic(topic_id, {"plan": {**plan, **link}})}
+
+    @app.delete("/api/topics/{topic_id}/plan/habit")
+    def unlink_habit(topic_id: int) -> dict[str, Any]:
+        """Forget the link (the habit and its history stay in Momentum)."""
+        t = topic_or_404(topic_id)
+        plan = t.get("plan") or {}
+        return {"topic": store.update_topic(topic_id, {"plan": {**plan, "habit_id": None, "habit_name": ""}} if plan else {})}
+
+    @app.post("/api/topics/{topic_id}/plan/log")
+    def plan_log(topic_id: int, body: PlanLogIn) -> dict[str, Any]:
+        t = topic_or_404(topic_id)
+        hid = (t.get("plan") or {}).get("habit_id")
+        if not hid:
+            raise HTTPException(409, "Create the plan's habit in Momentum first.")
+        run = momentum_run()
+        try:
+            return {"logged": mo.log_minutes(run, hid, body.minutes, body.note.strip())}
+        except mo.MomentumError as e:
+            raise HTTPException(502, str(e)) from e
 
     @app.delete("/api/topics/{topic_id}")
     def delete_topic(topic_id: int) -> dict[str, Any]:
@@ -476,9 +572,23 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
             raise HTTPException(422, "Write what you did or what happened.")
         e = store.update_exercise(eid, {"did": did, "result": result, "status": "done", "logged_at": now(), "feedback": None})
         out: dict[str, Any] = {"exercise": e}
+        if body.minutes and e:
+            out.update(auto_log(e, body.minutes))
         if body.feedback and e:
             out.update(feedback_job(e))
         return out
+
+    def auto_log(e: dict[str, Any], minutes: int) -> dict[str, Any]:
+        """With momentum_auto on, a finished exercise's minutes go to its topic's habit. Never fails the log."""
+        s = store.settings()
+        q = store.question(e["question_id"])
+        hid = ((store.topic(q["topic_id"]) or {}).get("plan") or {}).get("habit_id") if q else None
+        if not (s.get("momentum_auto") and s.get("momentum_dir") and hid):
+            return {}
+        try:
+            return {"momentum": mo.log_minutes(momentum_fn(s["momentum_dir"]), hid, minutes, f"Scholar: {e['title']}")}
+        except mo.MomentumError as err:
+            return {"momentum_error": str(err)}
 
     @app.post("/api/exercises/{eid}/feedback")
     def exercise_feedback(eid: int) -> dict[str, Any]:
@@ -599,22 +709,57 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
 
         return submit("check", "Checking your answer", work, question_id=c["question_id"])
 
-    # -- today & notifications -------------------------------------------------------------------
-    def planned_exercises(today: str) -> list[dict[str, Any]]:
-        return store.all(
-            "SELECT e.id, e.title, e.kind, e.status, e.planned_for, e.minutes, e.question_id, q.title AS question_title,"
-            " q.text AS question_text FROM exercises e JOIN questions q ON q.id = e.question_id"
-            " WHERE e.status IN ('suggested', 'doing') AND (e.status = 'doing' OR (e.planned_for IS NOT NULL AND e.planned_for <= ?))"
-            " ORDER BY (e.planned_for IS NULL), e.planned_for, e.id LIMIT 30", (today,))
+    # -- answer & follow-ups -----------------------------------------------------------------------
+    @app.put("/api/questions/{qid}/answer")
+    def save_answer(qid: int, body: AnswerIn) -> dict[str, Any]:
+        """Your answer in your own words. With review: Claude compares it and your locked predictions with
+        the evidence (the reveal), and suggests follow-up questions."""
+        q = question_or_404(qid)
+        answer = body.answer.strip()
+        if body.review:
+            if not q["synthesis"]:
+                raise HTTPException(409, "Find sources first: your answer is compared with what they say.")
+            if len(answer) < 20:
+                raise HTTPException(422, "Write a few sentences first.")
+            if busy("answer", qid):
+                raise HTTPException(409, "Claude is already reading your answer.")
+        q = store.update_question(qid, {"answer": answer})
+        if not body.review:
+            return {"question": q}
 
+        def work(job: Job):
+            return study.review_answer(store, qid, complete_fn, job.note)
+
+        return {"question": q, **submit("answer", "Comparing with your predictions", work, question_id=qid)}
+
+    @app.post("/api/questions/{qid}/followups")
+    def add_followups(qid: int, body: FollowUpsIn) -> dict[str, Any]:
+        """Add follow-up questions under this one (same topic). Ones suggested by the reveal are marked added."""
+        q = question_or_404(qid)
+        added = []
+        for f in body.questions:
+            child = store.add_question(q["topic_id"], f.text, why=f.why.strip(), parent_id=qid)
+            added.append(child)
+        review = q.get("answer_review")
+        if review:
+            by_text = {c["text"].strip().lower(): c["id"] for c in added}
+            for f in review.get("follow_ups") or []:
+                f["added_id"] = f.get("added_id") or by_text.get(f["question"].strip().lower())
+            store.update_question(qid, {"answer_review": review})
+        return {"questions": added}
+
+    # -- today & notifications -------------------------------------------------------------------
     @app.get("/api/today")
     def today_view() -> dict[str, Any]:
         """What to do today: reviews due, exercises planned or in progress."""
         today = today_fn().isoformat()
-        ex = planned_exercises(today)
+        ex = store.planned_exercises(today)
         for e in ex:
             e["question_title"] = e["question_title"] or e["question_text"]
-        return {"today": today, "cards": store.card_counts(today), "reviewed_today": store.reviewed_on(today), "exercises": ex}
+        checks = [c for q in store.questions() for c in (q.get("answer_review") or {}).get("predictions") or []]
+        return {"today": today, "cards": store.card_counts(today), "reviewed_today": store.reviewed_on(today), "exercises": ex,
+                "calibration": study.calibration(checks),
+                "answered": sum(1 for q in store.questions() if q["stage"] == "answered")}
 
     @app.get("/api/notifications")
     def notifications(after: int = 0, limit: int = 50) -> dict[str, Any]:
@@ -625,7 +770,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         if due:
             store.notify(f"due:{today}", f"{due} recall card{'s' if due != 1 else ''} to review",
                          f"About {max(1, round(due * 0.4))} min in Scholar's Review.")
-        for e in planned_exercises(today):
+        for e in store.planned_exercises(today):
             if e["planned_for"] == today:
                 store.notify(f"ex:{e['id']}:{today}", f"Planned for today: {e['title']}",
                              f"{e['minutes']} min" if e["minutes"] else "An exercise in Scholar.")

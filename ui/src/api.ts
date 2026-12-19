@@ -1,5 +1,13 @@
 import { createContext, useContext } from "react";
-import type { Attempt, Card, CardCounts, TodayExercise, Exercise, ExerciseKind, ExercisePatch, Job, Level, NewExercise, Prediction, Question, Settings, SettingsPatch, Source, Status, SystemInfo, Topic } from "./types";
+import type { Calibration, Attempt, Card, CardCounts, TodayExercise, Exercise, ExerciseKind, ExercisePatch, Job, Level, NewExercise, Prediction, Question, Settings, SettingsPatch, Source, Status, StudyPlan, SystemInfo, Topic } from "./types";
+
+/** What Momentum said after logging minutes to the plan's habit. */
+export interface MomentumLog {
+  habit_id: number;
+  minutes: number;
+  progress: string;
+  streak: number | null;
+}
 
 type Query = Record<string, string | number | boolean | null | undefined>;
 
@@ -69,6 +77,10 @@ export function createApi(base: string, token?: string) {
     addTopic: (t: { name: string; description?: string; prior_knowledge?: string; level?: Level }) => call<{ topic: Topic }>("POST", "/api/topics", t),
     topic: (id: number) => get<{ topic: Topic; questions: Question[] }>(`/api/topics/${id}`),
     updateTopic: (id: number, t: Partial<Pick<Topic, "name" | "description" | "prior_knowledge" | "level">>) => call<{ topic: Topic }>("PUT", `/api/topics/${id}`, t),
+    savePlan: (id: number, p: Pick<StudyPlan, "when" | "where" | "minutes" | "days">) => call<{ topic: Topic }>("PUT", `/api/topics/${id}/plan`, p),
+    planHabit: (id: number) => call<{ topic: Topic }>("POST", `/api/topics/${id}/plan/habit`),
+    unlinkHabit: (id: number) => call<{ topic: Topic }>("DELETE", `/api/topics/${id}/plan/habit`),
+    planLog: (id: number, minutes: number, note = "") => call<{ logged: MomentumLog }>("POST", `/api/topics/${id}/plan/log`, { minutes, note }),
     deleteTopic: (id: number) => call<{ ok: boolean }>("DELETE", `/api/topics/${id}`),
 
     questions: (topic_id?: number) => get<{ questions: Question[] }>("/api/questions", { topic_id }),
@@ -88,8 +100,8 @@ export function createApi(base: string, token?: string) {
     addExercise: (id: number, e: NewExercise) => call<{ exercise: Exercise }>("POST", `/api/questions/${id}/exercises`, e),
     updateExercise: (id: number, e: ExercisePatch) => call<{ exercise: Exercise }>("PUT", `/api/exercises/${id}`, e),
     deleteExercise: (id: number) => call<{ ok: boolean }>("DELETE", `/api/exercises/${id}`),
-    logExercise: (id: number, body: { did: string; result: string; feedback?: boolean }) =>
-      call<{ exercise: Exercise; job?: Job }>("POST", `/api/exercises/${id}/log`, body),
+    logExercise: (id: number, body: { did: string; result: string; feedback?: boolean; minutes?: number }) =>
+      call<{ exercise: Exercise; job?: Job; momentum?: MomentumLog; momentum_error?: string }>("POST", `/api/exercises/${id}/log`, body),
     exerciseFeedback: (id: number) => call<JobRes>("POST", `/api/exercises/${id}/feedback`),
     recall: (id: number, text: string) => call<{ attempt: Attempt; job: Job }>("POST", `/api/questions/${id}/recall`, { text }),
     teach: (id: number, text: string, persona: string) => call<{ attempt: Attempt; job: Job }>("POST", `/api/questions/${id}/teach`, { text, persona }),
@@ -101,7 +113,9 @@ export function createApi(base: string, token?: string) {
     reviewQueue: (q?: { topic_id?: number; question_id?: number }) => get<{ cards: Card[]; counts: CardCounts; reviewed_today: number }>("/api/review", q),
     reviewCard: (id: number, rating: number, answer = "") => call<{ card: Card; next_in_days: number }>("POST", `/api/cards/${id}/review`, { rating, answer }),
     checkCard: (id: number, answer: string) => call<JobRes>("POST", `/api/cards/${id}/check`, { answer }),
-    today: () => get<{ today: string; cards: CardCounts; reviewed_today: number; exercises: TodayExercise[] }>("/api/today"),
+    today: () => get<{ today: string; cards: CardCounts; reviewed_today: number; exercises: TodayExercise[]; calibration: Calibration | null; answered: number }>("/api/today"),
+    saveAnswer: (id: number, answer: string, review = false) => call<{ question: Question; job?: Job }>("PUT", `/api/questions/${id}/answer`, { answer, review }),
+    addFollowups: (id: number, questions: { text: string; why?: string }[]) => call<{ questions: Question[] }>("POST", `/api/questions/${id}/followups`, { questions }),
     library: (q?: { topic_id?: number; tier?: string; q?: string }) => get<{ sources: Source[] }>("/api/sources", q),
     source: (id: number) => get<{ source: Source; questions: { id: number; title: string; text: string; label: string; topic_name: string }[] }>(`/api/sources/${id}`),
 

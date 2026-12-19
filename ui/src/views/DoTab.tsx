@@ -161,7 +161,7 @@ export function DoTab({ ctx }: { ctx: QCtx }) {
                   {title} <span className="sch-muted">{items.length}</span>
                 </h2>
                 {items.map((e) => (
-                  <ExerciseCard key={e.id} e={e} startOpen={e.status === "doing" || (e.id === firstOpen)} today={today} sources={byLabel} onOpen={setOpen} reading={reading} act={act} reload={ctx.reload} startJob={ctx.startJob} setError={setError} />
+                  <ExerciseCard key={e.id} e={e} startOpen={e.status === "doing" || (e.id === firstOpen)} today={today} sources={byLabel} onOpen={setOpen} reading={reading} act={act} reload={ctx.reload} startJob={ctx.startJob} setError={setError} askMinutes={!!ctx.shell.status?.settings?.momentum_auto && !!ctx.shell.status?.settings?.momentum_dir} />
                 ))}
               </section>
             );
@@ -224,15 +224,18 @@ interface CardProps {
   reload: () => void;
   startJob: QCtx["startJob"];
   setError: (e: string | null) => void;
+  /** Momentum auto-logging is on: ask how long it took. */
+  askMinutes: boolean;
 }
 
-function ExerciseCard({ e, startOpen, today, sources, onOpen, reading, act, reload, startJob, setError }: CardProps) {
+function ExerciseCard({ e, startOpen, today, sources, onOpen, reading, act, reload, startJob, setError, askMinutes }: CardProps) {
   const api = useApi();
   const [expanded, setExpanded] = useState(startOpen);
   const [editing, setEditing] = useState(false);
   const [logging, setLogging] = useState(false);
   const [did, setDid] = useState(e.did);
   const [result, setResult] = useState(e.result);
+  const [minutes, setMinutes] = useState<string>(e.minutes ? String(e.minutes) : "");
   const [showSolution, setShowSolution] = useState(false);
   const set = (patch: Parameters<typeof api.updateExercise>[1]) => act(api.updateExercise(e.id, patch));
 
@@ -258,9 +261,11 @@ function ExerciseCard({ e, startOpen, today, sources, onOpen, reading, act, relo
 
   const log = () => {
     setError(null);
-    api.logExercise(e.id, { did, result }).then(
+    const m = Number(minutes);
+    api.logExercise(e.id, { did, result, ...(askMinutes && m >= 1 && m <= 600 ? { minutes: Math.round(m) } : {}) }).then(
       (r) => {
         setLogging(false);
+        if (r.momentum_error) setError(`Logged here, but not in Momentum: ${r.momentum_error}`);
         if (r.job) startJob(Promise.resolve({ job: r.job }));
         reload();
       },
@@ -373,6 +378,12 @@ function ExerciseCard({ e, startOpen, today, sources, onOpen, reading, act, relo
                 What happened?
                 <AutoText value={result} maxLength={6000} placeholder="Numbers, what you noticed, anything that surprised you." onChange={(x) => setResult(x.target.value)} />
               </label>
+              {askMinutes && (
+                <label>
+                  Minutes it took (logged to Momentum)
+                  <input type="number" min={1} max={600} value={minutes} style={{ width: 100 }} onChange={(x) => setMinutes(x.target.value)} />
+                </label>
+              )}
               <div className="sch-row">
                 <button className="sch-primary" disabled={!did.trim() && !result.trim()} onClick={log}>
                   Save and get feedback

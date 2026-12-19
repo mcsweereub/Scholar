@@ -1,0 +1,21 @@
+{
+ "query": "hand-written from the documented format (docs.tavily.com, POST /search)",
+ "answer": null,
+ "images": [],
+ "results": [
+  {"title": "How spaced repetition works: a practical guide", "url": "https://www.example-learning.org/guides/spaced-repetition",
+   "content": "A practical guide to scheduling reviews: start with a day, then lengthen the gaps as recall gets easier.",
+   "score": 0.82, "published_date": "2024-03-11T00:00:00Z", "favicon": null, "id": "t1"},
+  {"title": "Insecure page", "url": "http://plain.example.com/page", "content": "Served over plain http.", "score": 0.7,
+   "published_date": null, "favicon": null, "id": "t2"},
+  {"title": "Study tips from a university learning centre", "url": "https://learning.example.ac.uk/tips#top",
+   "content": "Short sessions spread across the week beat one long session.", "score": 0.66, "published_date": null,
+   "favicon": null, "id": "t3"},
+  {"title": "Flashcards explained", "url": "https://cards.example.net/explained", "content": "What flashcards are for.",
+   "score": 0.5, "published_date": "2023-01-02T00:00:00Z", "favicon": null, "id": "t4"},
+  {"title": "Memory basics", "url": "https://memory.example.org/basics", "content": "Encoding, storage and retrieval.",
+   "score": 0.45, "published_date": null, "favicon": null, "id": "t5"}
+ ],
+ "response_time": 1.2,
+ "request_id": "hand-written"
+}

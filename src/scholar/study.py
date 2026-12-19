@@ -131,7 +131,8 @@ def research(store: Store, qid: int, complete: Complete, fetcher: Fetcher, *, th
         raise JobError("Stopped.")
 
     outcome = search.run(fetcher, search.Plan(queries, list(plan_v.domains), plan_v.orientation.strip()),
-                         keys={"openalex": settings.get("openalex_key", ""), "s2": settings.get("s2_key", "")},
+                         keys={"openalex": settings.get("openalex_key", ""), "s2": settings.get("s2_key", ""),
+                               "tavily": settings.get("tavily_key", "") if settings.get("web_sources") else ""},
                          this_year=this_year, note=note, cancelled=cancelled)
     if cancelled():
         raise JobError("Stopped.")
@@ -363,3 +364,58 @@ def check_card(store: Store, cid: int, answer: str, complete: Complete,
     out["rating"] = max(1, min(4, int(out["rating"])))
     out["feedback"] = _clean_citations(out["feedback"], set(c["sources"]))
     return {"card_id": cid, **out}
+
+
+# -- answer: the reveal ----------------------------------------------------------------------------
+
+OUTCOME = {"right": 1.0, "partly": 0.5, "wrong": 0.0}  # "unclear" doesn't count towards calibration
+
+
+def calibration(checks: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """How well confidence matched outcomes, over predictions that had a confidence and a clear verdict.
+    Brier score: mean (confidence - outcome)^2; 0 is perfect, 0.25 is what always saying 50 % scores."""
+    pts = [(c["confidence"] / 100, OUTCOME[c["verdict"]]) for c in checks
+           if c.get("confidence") and c.get("verdict") in OUTCOME]
+    if not pts:
+        return None
+    n = len(pts)
+    return {"n": n, "mean_confidence": round(100 * sum(p for p, _ in pts) / n),
+            "hit_rate": round(100 * sum(o for _, o in pts) / n),
+            "brier": round(sum((p - o) ** 2 for p, o in pts) / n, 3)}
+
+
+def review_answer(store: Store, qid: int, complete: Complete, note: Callable[[str], None] = lambda _m: None) -> dict[str, Any]:
+    q = store.question(qid)
+    if not q:
+        raise JobError("That question no longer exists.")
+    if not q.get("synthesis"):
+        raise JobError("Find sources first: your answer is compared with what they say.")
+    if len(q["answer"].strip()) < 20:
+        raise JobError("Write your answer first.")
+    topic = store.topic(q["topic_id"]) or {"name": q["topic_name"], "level": "new"}
+    settings = store.settings()
+    sources = store.question_sources(qid)
+    known = {s["label"] for s in sources if s.get("label")}
+    note("Comparing with your predictions")
+    res = _call(complete, prompts.answer_system(settings, topic.get("level", "new")),
+                prompts.answer_user(topic, q, sources, q["answer"], store.exercises(qid)),
+                prompts.AnswerReview, settings, "answer")
+    r = res.value.model_dump()  # type: ignore[union-attr]
+    # Claude's verdicts are matched back to your locked guesses by id; the guess shown is always yours, never Claude's.
+    by_id = {c["id"].strip().lower(): c for c in r["predictions"]}
+    checks = []
+    for pid, prompt, guess, conf in prompts.prediction_items(q):
+        c = by_id.get(pid.lower())
+        if not c:
+            continue
+        checks.append({"id": pid, "prompt": prompt, "guess": guess, "confidence": conf, "verdict": c["verdict"],
+                       "evidence": _clean_citations(c["evidence"], known), "note": c["note"]})
+    r["predictions"] = checks
+    for f in ("answer_feedback", "biggest_shift"):
+        r[f] = _clean_citations(r.get(f) or "", known)
+    r["missing"] = [_clean_citations(m, known) for m in r["missing"] if m.strip()]
+    r["follow_ups"] = [{**f, "why": _clean_citations(f["why"], known), "added_id": None}
+                       for f in r["follow_ups"][:6] if f["question"].strip()]
+    r.update(calibration=calibration(checks), model=res.model, at=now())
+    store.update_question(qid, {"answer_review": r, "answered_at": now(), "stage": "answered"})
+    return {"question_id": qid}

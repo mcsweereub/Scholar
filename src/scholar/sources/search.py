@@ -19,9 +19,11 @@ from .model import Candidate, dedupe, norm_doi, score
 from .net import Fetcher, FetchError
 
 PROVIDER_NAMES = {"openalex": "OpenAlex", "europepmc": "Europe PMC", "semanticscholar": "Semantic Scholar",
-                  "arxiv": "arXiv", "crossref": "Crossref", "wikipedia": "Wikipedia"}
+                  "arxiv": "arXiv", "web": "Web (Tavily)", "crossref": "Crossref", "wikipedia": "Wikipedia"}
 SHORTLIST = 22
 PER_QUERY_RESERVED = 2
+WEB_QUERIES = 2   # web search only for the first queries (the plain ones): one credit each
+WEB_MAX = 3       # web pages in the shortlist at most: research comes first
 
 
 @dataclass
@@ -50,6 +52,7 @@ def choose_providers(domains: list[str], keys: dict[str, str]) -> dict[str, str]
         "europepmc": "" if d & {"biomedical", "social_behavioural"} or not d else "not this field",
         "semanticscholar": "" if keys.get("s2") else "needs a free API key (Settings)",
         "arxiv": "" if "physical_cs_math" in d else "not this field",
+        "web": "" if keys.get("tavily") else "off (needs a Tavily key and web sources switched on in Settings)",
     }
 
 
@@ -69,6 +72,8 @@ def run(fetcher: Fetcher, plan: Plan, *, keys: dict[str, str], this_year: int, p
                 res = P.europepmc_search(fetcher, q, per_query)
             elif name == "semanticscholar":
                 res = P.s2_search(fetcher, q, per_query, keys.get("s2", ""))
+            elif name == "web":
+                res = P.tavily_search(fetcher, q, keys.get("tavily", ""))
             else:
                 res = P.arxiv_search(fetcher, q, min(per_query, 6))
         except FetchError as e:
@@ -77,7 +82,7 @@ def run(fetcher: Fetcher, plan: Plan, *, keys: dict[str, str], this_year: int, p
             c.queries = [qi]
         return name, qi, res
 
-    jobs = [(n, i, q) for n in active for i, q in enumerate(plan.queries)]
+    jobs = [(n, i, q) for n in active for i, q in enumerate(plan.queries) if n != "web" or i < WEB_QUERIES]
     found: list[Candidate] = []
     with ThreadPoolExecutor(max_workers=6) as pool:
         for name, _qi, res in pool.map(lambda a: one(*a), jobs):
@@ -99,15 +104,19 @@ def run(fetcher: Fetcher, plan: Plan, *, keys: dict[str, str], this_year: int, p
     ranked = sorted(pool_, key=lambda c: score(c, this_year), reverse=True)
 
     picked: list[Candidate] = []
+    research = [c for c in ranked if c.venue_type != "web"]
     for qi in range(len(plan.queries)):
-        for c in [c for c in ranked if qi in c.queries][:PER_QUERY_RESERVED]:
+        for c in [c for c in research if qi in c.queries][:PER_QUERY_RESERVED]:
             if c not in picked:
                 picked.append(c)
+    webs = 0
     for c in ranked:
         if len(picked) >= SHORTLIST:
             break
-        if c not in picked:
-            picked.append(c)
+        if c in picked or (c.venue_type == "web" and webs >= WEB_MAX):
+            continue
+        webs += c.venue_type == "web"
+        picked.append(c)
     picked = picked[:SHORTLIST]
 
     # Retractions, corrections and expressions of concern for the shortlist (Crossref, incl. Retraction Watch).

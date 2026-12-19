@@ -50,7 +50,7 @@ export const STAGES: { key: Stage; label: string; hint: string; ready: boolean }
   { key: "do", label: "Do", hint: "Practical exercises: use what you found", ready: true },
   { key: "recall", label: "Recall", hint: "Rebuild it from memory", ready: true },
   { key: "teach", label: "Teach", hint: "Explain it to someone new", ready: true },
-  { key: "answered", label: "Answer", hint: "Your answer vs your prediction", ready: false },
+  { key: "answered", label: "Answer", hint: "Your answer vs your prediction", ready: true },
 ];
 
 export const stageIndex = (s: Stage) => STAGES.findIndex((x) => x.key === s);

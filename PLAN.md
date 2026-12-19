@@ -70,7 +70,8 @@ repetition (FSRS-lite: again / hard / good / easy). A daily **Review** page list
 typed and checked by Claude, or self-graded, which is quicker.
 
 **Plan**: per topic, an if–then plan (when, where, how long). A button creates it as a Momentum habit through
-Momentum's CLI (`momentum habits add`/`log`). Scholar never touches Momentum's database.
+Momentum's CLI (`momentum add-habit` / `log`, run with `uv run --project <momentum_dir>`). Scholar never
+touches Momentum's database. With auto-log on, a finished exercise's minutes go to the habit.
 
 ## Finding sources (credible and unbiased)
 
@@ -87,9 +88,10 @@ Claude can't search (tools are off), and it must never invent a source. So:
    - **arXiv** (physics, maths, CS: marked as preprints).
    - **Crossref** (DOI metadata, retractions and corrections via its Retraction Watch data).
    - **Wikipedia** (orientation only, never cited as evidence).
-   - Optional **web search** through Tavily (same key as The Informant, off by default) for practical
-     sources: official guidance (NHS, NICE, WHO, government), university course pages, documentation,
-     and books. Each domain is given a credibility tier.
+   - Optional **web search** through Tavily (its own key in Settings, off by default) for practical
+     pages: only for the first two queries, https only, social and Q&A sites excluded, at most 3 in the
+     shortlist. They get their own tier, "web" (below every research tier, flagged "Web page: not
+     research"), and Claude may use them for practical detail but never as the support for a finding.
 3. Results are deduplicated by DOI, checked for retractions, and scored. **The score is shown, never
    hidden**:
    - *Evidence tier*: systematic review / meta-analysis > RCT > cohort / observational > case study >
@@ -131,8 +133,9 @@ log, feedback), `attempts` (recall / teach text + Claude's marking), `prompts` (
   Views: Today (due reviews, exercises in progress, your plan), Topics, Question (stage tabs: Frame ·
   Predict · Sources · Do · Recall · Teach · Answer), Review, Library (all sources), Settings.
 - Long work (searching, synthesis) runs as jobs that the UI polls, as in Covr.
-- Later: a Claude Code skill ("I want to learn about X" from any session), and links to Questioner's
-  Teach me / Quiz me modes for spoken practice.
+- A Claude Code skill (`scholar install-skill`) over the `scholar` CLI: add a question from any session
+  (never answering it before the predictions), see what's due, be quizzed on due cards.
+- Later: links to Questioner's Teach me / Quiz me modes for spoken practice.
 
 ## Build order
 1. ✅ **Skeleton**: project, hub contract, store, Claude wrapper, topics and questions, the Frame and Predict
@@ -141,7 +144,7 @@ log, feedback), `attempts` (recall / teach text + Claude's marking), `prompts` (
    check, scoring, the evidence picture with citation checking, the Sources tab and Library.
 3. ✅ **Do**: exercise generation, logging, feedback.
 4. ✅ **Remember**: Recall, Teach it, recall prompts, spaced review, the Today page, hub notifications.
-5. **Answer and compounding**: the answer vs prediction, follow-up questions, the question tree.
-6. **Links**: Momentum habit for the plan, optional Tavily web sources, a Claude Code skill.
+5. ✅ **Answer and compounding**: the answer vs prediction, follow-up questions, the question tree.
+6. ✅ **Links**: Momentum habit for the plan, optional Tavily web sources, a Claude Code skill.
 
 Tests never call real Claude (a FakeClaude like Covr's) or real APIs (recorded fixtures).

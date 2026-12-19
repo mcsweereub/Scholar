@@ -11,6 +11,7 @@ export const TIER_LABEL: Record<Tier, string> = {
   case: "Case report",
   opinion: "Opinion",
   preprint: "Preprint",
+  web: "Web page",
   unknown: "Design not stated",
 };
 
@@ -24,10 +25,11 @@ export const TIER_HINT: Record<Tier, string> = {
   case: "One or a few cases: a signal, not proof",
   opinion: "Editorial, letter or comment: a view, not evidence",
   preprint: "Not peer-reviewed yet: read with care",
+  web: "A web page, not research: practical context only, never the support for a finding",
   unknown: "The record doesn't say what kind of study it is",
 };
 
-export const TIERS: Tier[] = ["synthesis", "guideline", "trial", "observational", "review", "case", "opinion", "preprint", "unknown"];
+export const TIERS: Tier[] = ["synthesis", "guideline", "trial", "observational", "review", "case", "opinion", "preprint", "web", "unknown"];
 
 export function TierBadge({ s }: { s: Pick<Source, "tier" | "tier_by"> }) {
   return (

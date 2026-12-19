@@ -101,3 +101,30 @@ class Fetcher:
             except OSError:
                 pass
         return value
+
+    def post(self, url: str, body: dict[str, Any], *, headers: dict[str, str] | None = None) -> Any:
+        """POST JSON, parsed JSON back, cached for a week by URL and body. Secrets go in `headers`
+        (never in the body), so they're never part of the cache key."""
+        path = self._cache_path(url + "#" + json.dumps(body, sort_keys=True))
+        if path and path.is_file() and time.time() - path.stat().st_mtime < self.cache_seconds:
+            return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            r = self.client.post(url, json=body, headers={"User-Agent": USER_AGENT, **(headers or {})})
+        except httpx.HTTPError as e:
+            raise FetchError(f"couldn't connect ({e.__class__.__name__})") from e
+        if r.status_code in (401, 403):
+            raise FetchError("the API key was refused (check it in Settings)", r.status_code)
+        if r.status_code in (429, 432, 433):
+            raise FetchError("out of credits or rate limited (check your plan)", r.status_code)
+        if r.status_code >= 400:
+            raise FetchError(f"HTTP {r.status_code}", r.status_code)
+        try:
+            value = r.json()
+        except ValueError as e:
+            raise FetchError("returned something that isn't JSON") from e
+        if path:
+            try:
+                path.write_text(r.text, encoding="utf-8")
+            except OSError:
+                pass
+        return value

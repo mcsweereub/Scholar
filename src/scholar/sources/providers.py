@@ -233,3 +233,33 @@ def wikipedia_overview(f: Fetcher, query: str) -> dict[str, str] | None:
     if not s.get("extract") or not page.startswith("https://"):
         return None
     return {"title": s.get("title", title), "extract": clean_text(s.get("extract"), 1200), "url": page}
+
+
+# -- the web (Tavily, optional) --------------------------------------------------------------------
+
+TAVILY = "https://api.tavily.com/search"
+# Social media, Q&A and content platforms: opinions, not sources.
+WEB_EXCLUDE = ["facebook.com", "instagram.com", "tiktok.com", "x.com", "twitter.com", "reddit.com", "quora.com",
+               "pinterest.com", "youtube.com", "medium.com", "linkedin.com", "answers.com"]
+
+
+def tavily_result(r: dict[str, Any]) -> Candidate | None:
+    url = str(r.get("url") or "")
+    if not url.startswith("https://"):
+        return None
+    domain = re.sub(r"^www\.", "", url.split("/")[2]) if url.count("/") >= 2 else ""
+    year = None
+    if m := re.match(r"(\d{4})-", str(r.get("published_date") or "")):
+        year = int(m.group(1))
+    return Candidate(key="web:" + url.split("#")[0].rstrip("/").lower(), title=clean_text(r.get("title") or domain, 300),
+                     year=year, venue=domain, venue_type="web", pub_types=["web page"],
+                     abstract=clean_text(r.get("content"), 1500), url=url, providers=["web"])
+
+
+def tavily_search(f: Fetcher, query: str, key: str, n: int = 5) -> list[Candidate]:
+    """A basic web search (one Tavily credit). The key goes in the Authorization header only."""
+    data = f.post(TAVILY, {"query": query, "search_depth": "basic", "max_results": n, "include_published_date": True,
+                           "exclude_domains": WEB_EXCLUDE},
+                  headers={"Authorization": f"Bearer {key}"})
+    out = [c for c in (tavily_result(r) for r in data.get("results") or []) if c]
+    return _ranked(out[:n])

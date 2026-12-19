@@ -12,6 +12,19 @@ export interface Topic {
   questions?: number;
   answered?: number | null;
   last_studied?: string | null;
+  plan: StudyPlan | null;
+}
+
+export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+/** When and where you'll study (an implementation intention), optionally a habit in Momentum. */
+export interface StudyPlan {
+  when: string;
+  where: string;
+  minutes: number;
+  days: Day[];
+  habit_id: number | null;
+  habit_name: string;
 }
 
 export interface Wording {
@@ -59,6 +72,7 @@ export interface Question {
   answered_at: string | null;
   research: Research | null;
   synthesis: Synthesis | null;
+  answer_review: AnswerReview | null;
   created_at: string;
   updated_at: string;
 }
@@ -82,9 +96,17 @@ export interface Settings {
   spelling: "british" | "american";
   has_openalex_key: boolean;
   has_s2_key: boolean;
+  has_tavily_key: boolean;
+  web_sources: boolean;
+  momentum_dir: string;
+  momentum_auto: boolean;
 }
 
-export type SettingsPatch = Partial<Pick<Settings, "model" | "spelling">> & { openalex_key?: string; s2_key?: string };
+export type SettingsPatch = Partial<Pick<Settings, "model" | "spelling" | "web_sources" | "momentum_dir" | "momentum_auto">> & {
+  openalex_key?: string;
+  s2_key?: string;
+  tavily_key?: string;
+};
 
 export interface Status {
   app: string;
@@ -104,7 +126,7 @@ export interface SystemInfo {
   data_dir: string;
 }
 
-export type Tier = "synthesis" | "guideline" | "trial" | "observational" | "review" | "case" | "opinion" | "preprint" | "unknown";
+export type Tier = "synthesis" | "guideline" | "trial" | "observational" | "review" | "case" | "opinion" | "preprint" | "web" | "unknown";
 
 export interface SourceFlag {
   code: string;
@@ -312,4 +334,37 @@ export interface TodayExercise {
   minutes: number | null;
   question_id: number;
   question_title: string;
+}
+
+export interface Calibration {
+  n: number;
+  mean_confidence: number;
+  hit_rate: number;
+  brier: number;
+}
+export interface PredictionCheck {
+  id: string;
+  prompt: string;
+  guess: string;
+  confidence: number | null;
+  verdict: "right" | "partly" | "wrong" | "unclear";
+  evidence: string;
+  note: string;
+}
+export interface FollowUp {
+  question: string;
+  why: string;
+  angle: "deeper" | "sideways" | "practical" | "gap" | "contrary";
+  added_id: number | null;
+}
+export interface AnswerReview {
+  predictions: PredictionCheck[];
+  answer_verdict: "solid" | "mostly" | "overstated" | "off";
+  answer_feedback: string;
+  missing: string[];
+  biggest_shift: string;
+  follow_ups: FollowUp[];
+  calibration: Calibration | null;
+  model?: string;
+  at?: string;
 }

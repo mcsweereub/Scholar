@@ -113,6 +113,17 @@ def sample_teach() -> prompts.TeachCritique:
         cards=[prompts.CardDraft(front="Why can a long nap leave you groggy?", back="Sleep inertia [S2].", sources=["S2"])])
 
 
+def sample_answer() -> prompts.AnswerReview:
+    return prompts.AnswerReview(
+        predictions=[prompts.PredictionCheck(id="P1", verdict="partly", evidence="A small boost [S1, S77].", note="Right direction."),
+                     prompts.PredictionCheck(id="P9", verdict="wrong", evidence="Invented prediction.", note="")],
+        answer_verdict="overstated", answer_feedback="You say naps always work; the evidence is limited [S2].",
+        missing=["Sleep inertia [S2, S66]."], biggest_shift="You thought naps help a lot; the evidence says a little [S1].",
+        follow_ups=[prompts.FollowUp(question="Does nap timing matter?", why="Naps before 1pm did better.", angle="deeper"),
+                    prompts.FollowUp(question="Is caffeine plus a nap better than either?", why="No source tested it.", angle="gap"),
+                    prompts.FollowUp(question="  ", why="blank", angle="sideways")])
+
+
 class FakeClaude:
     """Stands in for claude.complete: records each call and returns canned answers by schema."""
 
@@ -138,6 +149,8 @@ class FakeClaude:
             return Result(sample_recall(), model, None, 1.0)
         if schema is prompts.TeachCritique:
             return Result(sample_teach(), model, None, 1.0)
+        if schema is prompts.AnswerReview:
+            return Result(sample_answer(), model, None, 1.0)
         if schema is prompts.CardCheck:
             return Result(prompts.CardCheck(verdict="partly", feedback="Close [S2, S5].", rating=7), model, None, 1.0)
         raise AssertionError(f"unexpected schema {schema}")
@@ -192,6 +205,8 @@ class FakeWeb:
             if RETRACTED_DOI in path.lower():
                 return httpx.Response(200, text=(FIXTURES / "crossref_retracted.json").read_text(encoding="utf-8"))
             return httpx.Response(200, json={"message": {}})
+        if host == "api.tavily.com":
+            return httpx.Response(200, text=(FIXTURES / "tavily_search.json").read_text(encoding="utf-8"))
         if host == "en.wikipedia.org":
             name = "wiki_search.json" if path.endswith("api.php") else "wiki_summary.json"
             return httpx.Response(200, text=(FIXTURES / name).read_text(encoding="utf-8"))

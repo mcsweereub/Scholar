@@ -4,6 +4,7 @@ import type { Shell } from "../App";
 import type { Job, Stage } from "../types";
 import { ErrorNote, STAGES, stageIndex, timeAgo } from "../ui";
 import { FrameTab } from "./FrameTab";
+import { AnswerTab } from "./AnswerTab";
 import { DoTab } from "./DoTab";
 import { PredictTab } from "./PredictTab";
 import { RecallTab, TeachTab } from "./RememberTabs";
@@ -21,7 +22,7 @@ export interface QCtx {
 export function QuestionView({ shell, questionId, initialTab }: { shell: Shell; questionId: number; initialTab?: string }) {
   const api = useApi();
   const [d, setD] = useState<QuestionDetail | null>(null);
-  const [tab, setTab] = useState<Stage | null>((["frame", "predict", "research", "do", "recall", "teach"] as const).find((t) => t === initialTab) ?? null);
+  const [tab, setTab] = useState<Stage | null>((["frame", "predict", "research", "do", "recall", "teach", "answered"] as const).find((t) => t === initialTab) ?? null);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -121,6 +122,7 @@ export function QuestionView({ shell, questionId, initialTab }: { shell: Shell; 
       {shown === "do" && <DoTab ctx={ctx} />}
       {shown === "recall" && <RecallTab ctx={ctx} />}
       {shown === "teach" && <TeachTab ctx={ctx} />}
+      {shown === "answered" && <AnswerTab ctx={ctx} />}
     </>
   );
 }

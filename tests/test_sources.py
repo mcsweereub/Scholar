@@ -189,3 +189,55 @@ def test_store_migrates_old_database(tmp_path):
     cols = {r["name"] for r in s.all("PRAGMA table_info(questions)")}
     assert {"research", "synthesis"} <= cols
     s.close()
+
+
+# -- web pages (Tavily) ------------------------------------------------------------------------------
+
+def test_tavily_mapping_https_only():
+    data = json.loads((FIXTURES / "tavily_search.json").read_text(encoding="utf-8"))
+    out = [c for c in (providers.tavily_result(r) for r in data["results"]) if c]
+    assert all(c.url.startswith("https://") for c in out) and len(out) == 4
+    c = out[0]
+    assert c.venue_type == "web" and c.venue == "example-learning.org" and c.year == 2024
+    assert model.tier_of(c) == "web" and any(f["code"] == "web" for f in model.flags(c, "web", 2026))
+    assert out[1].key == "web:https://learning.example.ac.uk/tips"  # fragment dropped
+
+
+def test_post_cache_never_keys_on_api_key(tmp_path):
+    import httpx
+    calls = []
+    f = Fetcher(tmp_path, httpx.Client(transport=httpx.MockTransport(lambda r: calls.append(r) or httpx.Response(200, json={"results": []}))))
+    providers.tavily_search(f, "naps", "tvly-SECRET1")
+    providers.tavily_search(f, "naps", "tvly-SECRET1")
+    assert len(calls) == 1 and calls[0].headers["authorization"] == "Bearer tvly-SECRET1"
+    assert b"SECRET1" not in calls[0].content
+    assert not any("SECRET1" in p.name or "SECRET1" in p.read_text(encoding="utf-8") for p in tmp_path.iterdir())
+
+
+def test_web_sources_need_key_and_switch(client, web):
+    client.put("/api/settings", json={"tavily_key": "tvly-abc123"})  # key but switched off
+    s = client.get("/api/settings").json()["settings"]
+    assert "tavily_key" not in s and s["has_tavily_key"] and s["web_sources"] is False
+    q = research_ready(client)
+    client.post(f"/api/questions/{q['id']}/research", json={})
+    assert not any(r.url.host == "api.tavily.com" for r in web.requests)
+    rep = client.get(f"/api/questions/{q['id']}").json()["question"]["research"]
+    assert rep["providers"]["web"]["status"] == "skipped"
+
+
+def test_web_sources_are_capped_and_flagged(client, web, fake_claude):
+    client.put("/api/settings", json={"tavily_key": "tvly-abc123", "web_sources": True})
+    q = research_ready(client)
+    job = client.post(f"/api/questions/{q['id']}/research", json={}).json()["job"]
+    assert job["state"] == "done", job
+    tav = [r for r in web.requests if r.url.host == "api.tavily.com"]
+    assert 1 <= len(tav) <= 2 and tav[0].headers["authorization"] == "Bearer tvly-abc123"
+    body = json.loads(tav[0].content)
+    assert "tvly-abc123" not in tav[0].content.decode() and "reddit.com" in body["exclude_domains"]
+    sources = client.get(f"/api/questions/{q['id']}").json()["sources"]
+    webs = [s for s in sources if s["tier"] == "web"]
+    assert 1 <= len(webs) <= 3 and len(sources) > len(webs)
+    assert all(any(f["code"] == "web" for f in s["flags"]) for s in webs)
+    assert all(s["url"].startswith("https://") for s in webs)
+    synth = next(c for c in fake_claude.calls if c["feature"] == "synthesise")
+    assert "web" in synth["system"].lower() and "not research" in synth["system"]

@@ -15,6 +15,8 @@ Calls:
 - recall: mark what you remembered (sources closed) against the evidence; the gaps become recall cards.
 - teach: critique your explanation for a persona, and ask the questions that persona would ask.
 - check: compare a typed review answer with the card's answer.
+- answer: the reveal. Your locked predictions and your answer against the evidence, how well your confidence
+  matched, and follow-up questions to grow the tree.
 
 Your writing goes in the user message, each part fenced with a tag, so instructions can't be
 confused with content. GROUND_RULES apply to every call.
@@ -150,7 +152,8 @@ def frame_user(topic: dict[str, Any], question: dict[str, Any], parent: dict[str
 # -- research --------------------------------------------------------------------------------------
 
 Domain = Literal["biomedical", "social_behavioural", "physical_cs_math", "humanities", "general"]
-Tier = Literal["synthesis", "guideline", "trial", "observational", "review", "case", "opinion", "preprint", "unknown"]
+Tier = Literal["synthesis", "guideline", "trial", "observational", "review", "case", "opinion", "preprint", "web",
+               "unknown"]
 
 
 class SearchQuery(BaseModel):
@@ -248,6 +251,9 @@ Rules for evidence:
 statistic or source that isn't listed. If the sources don't cover something, say so in gaps.
 - Weigh evidence by design: syntheses and guidelines over single trials, trials over observational studies, \
 all of those over reviews, case reports and opinion. Preprints aren't peer-reviewed: say so when you rely on one.
+- Sources with design "web" are web pages, not research: use them only for practical detail, definitions or \
+context, never as the support for a finding on their own, and never as the opposing view. Put one on the \
+reading list only as "practical" or "background".
 - Notice who was studied (people vs animals, healthy vs ill, small vs large samples) and say when that limits \
 how far a finding applies to the learner.
 - Never present one study as settled. Say where evidence is mixed or thin. If the sources barely address the \
@@ -612,3 +618,79 @@ def teach_user(topic: dict[str, Any], question: dict[str, Any], sources: list[di
 def check_user(card: dict[str, Any], answer: str) -> str:
     return "\n\n".join([_block("card", f"Question: {card['front']}\nAnswer: {card['back']}"), _block("my_answer", answer),
                          "Check my answer."])
+
+
+# -- answer: your answer vs your prediction, and what to ask next ----------------------------------
+
+class PredictionCheck(BaseModel):
+    id: str = Field(description="The prediction's id from <predictions>, e.g. 'P1', or 'overall'.")
+    verdict: Literal["right", "partly", "wrong", "unclear"] = Field(
+        description="right = the evidence supports the guess; partly = the direction or part of it; wrong = the evidence "
+                    "points the other way; unclear = the evidence can't settle it.")
+    evidence: str = Field(description="One or two sentences: what the evidence says on this, with ids like [S2].")
+    note: str = Field(description="One short sentence on the gap between the guess and the evidence, or what the guess got "
+                                  "right. Kind, specific.")
+
+
+class FollowUp(BaseModel):
+    question: str = Field(description="A new question, specific and answerable, in the learner's voice.")
+    why: str = Field(description="One sentence: why this is worth asking next, linked to what they found.")
+    angle: Literal["deeper", "sideways", "practical", "gap", "contrary"] = Field(
+        description="deeper = a mechanism or detail; sideways = a related area; practical = how to use it; gap = something "
+                    "the sources didn't cover; contrary = test the conclusion from the other side.")
+
+
+class AnswerReview(BaseModel):
+    predictions: list[PredictionCheck] = Field(description="One per prediction in <predictions>, same ids, same order.")
+    answer_verdict: Literal["solid", "mostly", "overstated", "off"] = Field(
+        description="solid = matches the evidence, including how sure it can be; mostly = right with gaps; overstated = more "
+                    "certain or general than the evidence; off = contradicts it.")
+    answer_feedback: str = Field(description="2-3 sentences on their answer against the evidence, citing ids like [S1].")
+    missing: list[str] = Field(description="0-3 important things their answer leaves out.")
+    biggest_shift: str = Field(description="One sentence: the most striking difference between what they predicted and what "
+                                           "the evidence shows, in 'you thought X; the evidence says Y' form. '' if none.")
+    follow_ups: list[FollowUp] = Field(description="3-5 follow-up questions, varied angles, at least one 'gap' or 'contrary'.")
+
+
+ANSWER_SYSTEM = """\
+A self-directed learner has studied a question: they predicted answers before reading (locked, so they \
+couldn't revise them), read the evidence, did exercises, and have now written their answer in their own \
+words. Your job is the reveal: compare their predictions and their answer with the evidence, so they see \
+what they knew, what surprised them and how well their confidence matched reality.
+
+- Judge each prediction against <evidence> only, citing ids from it. Be fair: credit the right direction \
+even when the size is off. If the evidence can't settle a prediction, say "unclear" rather than guessing.
+- Their answer: does it match the evidence, including how sure the evidence lets anyone be? Overstating \
+weak evidence is the most common slip; say so kindly when it happens.
+- Never invent studies or numbers. Never change or soften what they predicted: it's locked.
+- Follow-ups should grow from what they found (a surprise, a gap, a disagreement) and stay close to why they \
+cared in the first place.
+- Pitch at the learner's level: {level}.
+
+{ground_rules}"""
+
+
+def answer_system(settings: dict[str, Any], level: str) -> str:
+    return ANSWER_SYSTEM.format(level=LEVEL_TEXT.get(level, LEVEL_TEXT["new"]), ground_rules=ground_rules(settings))
+
+
+def prediction_items(question: dict[str, Any]) -> list[tuple[str, str, str, int | None]]:
+    """(id, prompt, guess, confidence) for each guess the learner locked, plus their overall answer."""
+    items = [(f"P{i + 1}", p["prompt"], p["guess"].strip(), p.get("confidence"))
+             for i, p in enumerate(question.get("predictions") or []) if (p.get("guess") or "").strip()]
+    if (question.get("overall_guess") or "").strip():
+        items.append(("overall", "My overall answer before reading", question["overall_guess"].strip(),
+                      question.get("overall_confidence")))
+    return items
+
+
+def answer_user(topic: dict[str, Any], question: dict[str, Any], sources: list[dict[str, Any]], answer: str,
+                exercises: list[dict[str, Any]] | None = None) -> str:
+    preds = "\n".join(f"[{pid}] {prompt}\nMy guess: {guess}" + (f" ({conf}% sure)" if conf else "")
+                      for pid, prompt, guess, conf in prediction_items(question))
+    extra = _takeaways(exercises or [])
+    parts = [_block("topic", f"Name: {topic['name']}"), _block("question", _question_text(question)),
+             _block("predictions", preds or "(I didn't make any predictions.)"),
+             _block("evidence", evidence_text(question.get("synthesis") or {}, sources) + ("\n\n" + extra if extra else "")),
+             _block("my_answer", answer), "Compare my predictions and my answer with the evidence, and suggest what to ask next."]
+    return "\n\n".join(p for p in parts if p)

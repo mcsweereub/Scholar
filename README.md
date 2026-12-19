@@ -5,7 +5,7 @@ about, and Scholar takes you through studying it properly: sharpening the questi
 read, credible sources (research papers first), practical exercises, recall and teaching. See
 [PLAN.md](PLAN.md) for the whole design and the principles behind it.
 
-**Built so far (stages 1–4 of 6):**
+**Built so far (stages 1–5 of 6):**
 
 1. **Ask.** A question, its topic (new or existing, with how well you know it), and three optional
    reflections: why it matters to you, what you already know or believe, what a good answer would let you do.
@@ -39,6 +39,12 @@ read, credible sources (research papers first), practical exercises, recall and 
 7. **Teach.** Explain it to someone (a curious 12-year-old, a friend who's never heard of it, a sceptical
    expert, or anyone you name). Claude plays them and asks what they'd ask next, and critiques the explanation:
    clarity, what worked, what they'd still need, claims stronger than the evidence, jargon, and one tip.
+8. **Answer.** Write your answer in your own words, then the reveal: each locked prediction against the
+   evidence (right, partly, wrong or can't tell), the biggest surprise, how well your confidence matched (you
+   were 65 % sure and right 50 % of the time), and feedback on your answer, including whether it's surer than
+   the evidence allows. Claude suggests follow-up questions (deeper, sideways, practical, a gap, the other side);
+   the ones you pick join the topic's tree, and their framing starts from your answer. The topic page shows each
+   answer in the tree, and Today shows your calibration across every answered question.
 
 **Review** (sidebar): recall cards come back on a spaced schedule (FSRS-lite in `srs.py`: again / hard / good /
 easy, each button showing when you'd see the card next). Type your answer to really recall it; Claude can check
@@ -50,7 +56,21 @@ of these services. OpenAlex works without a key on a small shared daily budget; 
 your own.
 
 Topics hold what you know about the area; questions can have follow-ups (a question tree).
-Next: Answer (your answer vs your prediction, follow-up questions), then links to Momentum.
+
+**Links** (all optional):
+- **Study plan + Momentum.** Each topic can have a plan: when, where, how many minutes, which days. With
+  Momentum's folder set in Settings, one button creates the habit "Study <topic>" in
+  [Momentum](../Momentum) and another logs minutes to it. Scholar only runs Momentum's own CLI
+  (`uv run --project <folder> momentum --json ...`), never its database. Switch on auto-log and a finished
+  exercise asks how long it took and logs that too.
+- **Web pages.** With a [Tavily](https://www.tavily.com) key and the switch on (Settings), a research run adds
+  a few web pages (one or two Tavily credits per run). They're marked "Web page", rank below every kind of
+  research, and Claude may use them for practical detail but never as the evidence for a finding.
+- **Claude Code skill.** `uv run scholar install-skill` writes `~/.claude/skills/scholar/SKILL.md`, so any
+  Claude Code session can add a question ("put this in Scholar"), tell you what's due, or quiz you on your due
+  cards (you choose each rating). It won't answer a question before you've made your predictions. The skill
+  uses the `scholar` CLI: `scholar topics | questions | show ID | today | due | card ID [--reveal] | grade ID
+  again|hard|good|easy | ask TOPIC "QUESTION"`, each with `--json`.
 
 It runs as a standalone Windows app and plugs into MyHub as a module, with the same hub contract as
 [Covr](../Covr), [Momentum](../Momentum) and the others.
@@ -60,7 +80,7 @@ src/scholar/
   store.py        SQLite: topics, questions (stages, framing, predictions, research), sources, exercises,
                   recall/teach attempts, cards + reviews, notifications, settings
   srs.py          spaced repetition: the FSRS-4.5 memory model with its default weights, in whole days
-  prompts.py      what Claude is asked (frame, plan, synthesise, exercises, feedback, recall, teach, check),
+  prompts.py      what Claude is asked (frame, plan, synthesise, exercises, feedback, recall, teach, check, answer),
                   the answer schemas, the ground rules
   sources/        net.py (HTTP + week-long cache), providers.py (OpenAlex, Europe PMC, Semantic Scholar,
                   arXiv, Crossref, Wikipedia), model.py (evidence tiers, flags, dedupe), search.py (run a plan)
@@ -71,7 +91,7 @@ src/scholar/
   desktop.py      `scholar-gui`: API on a free port + token, native pywebview window
   hubcontract.py  backend contract helper (copy of TheInformantGUI's; moves to hub-kit later)
 ui/               React + Vite: dist/ (standalone) and dist-module/ (hub module, React external)
-  src/views/      Today (home), Review, Topic, Question (Frame · Predict · Sources · Do · Recall · Teach),
+  src/views/      Today (home), Review, Topic, Question (Frame · Predict · Sources · Do · Recall · Teach · Answer),
                   Library, Settings
 manifest.json     hub contract: how to start the backend and where the module / iframe UI is
 ```

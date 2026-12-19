@@ -2,9 +2,9 @@
 
 Learning tool: you pick a topic and a question; Scholar sharpens it, has you predict, finds credible sources
 (research papers first) and turns them into practical exercises, recall and teaching. PLAN.md holds the
-design, the principles (from "Teach Yourself Anything So Well It Feels Unfair") and the build order; stages 1-4
-(ask, frame, predict, sources, do, recall, teach, review) are built. One module of the user's hub (see ../TheInformantGUI/CLAUDE.md for the hub
-design: pywebview + React + FastAPI, hub contract v1; MyHub itself is C:\Code\MyHub). It must work both
+design, the principles (from "Teach Yourself Anything So Well It Feels Unfair") and the build order; all six stages
+(ask, frame, predict, sources, do, recall, teach, review, answer + follow-ups, links) are built. One module of the user's hub (see ../TheInformantGUI/CLAUDE.md for the hub
+design: pywebview + React + FastAPI, hub contract v1; Orpheus (the hub, formerly MyHub) itself is C:\Code\Orpheus). It must work both
 standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). Template: ../Covr.
 
 ## Rules
@@ -34,6 +34,21 @@ standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). 
   attempt's unreviewed cards; existing card fronts go to Claude so it doesn't repeat them. Claude's check of a
   typed review answer only suggests a rating: the learner chooses. Scheduling is `srs.py` (FSRS-4.5 defaults,
   whole days, "again" = due today).
+- Answer (the reveal, `study.review_answer`): Claude's verdicts are matched to the locked guesses by id (P1.., overall);
+  the guess and confidence shown always come from the question, never from Claude, and unknown ids are ignored.
+  Calibration (`study.calibration`: hit rate vs mean confidence, Brier) skips "unclear". Follow-ups are child
+  questions in the same topic; a follow-up's framing reads its parent's answer.
+- Web pages (Tavily, optional): key in settings (secret), used only when `web_sources` is on; sent only as the
+  Authorization header (`Fetcher.post` caches by URL + body, never the key). Tier "web" ranks below all research,
+  is flagged, capped at `search.WEB_MAX` in the shortlist and runs for the first `WEB_QUERIES` queries only;
+  SYNTH_SYSTEM forbids using one as a finding's only support.
+- Momentum: only through its CLI (`momentum.py`: `uv run -q --project <momentum_dir> momentum --json --source cli`,
+  HUB_TOKEN/ANTHROPIC_API_KEY stripped), never its database. The runner is injectable (`create_app(momentum=...)`;
+  tests use FakeMomentum). The topic's `plan` keeps habit_id; auto-logging never fails an exercise log.
+  Smoke runs set MOMENTUM_DATA_DIR to a scratch folder so the user's habits aren't touched.
+- `scholar` CLI (`cli.py`) + skill (`skill.md`, `{{CMD}}`/`{{ROOT}}`, installed by `scholar install-skill`): it
+  never calls Claude and never edits framing or predictions; `due` shows fronts only; the skill must not answer a
+  question before its predictions are locked. Keep the skill's command table in step with the parser.
 - Hub notifications: `/api/notifications?after=<id>` (manifest `x-notifications`), one per key per day
   (`due:<date>`, `ex:<id>:<date>`), created when MyHub polls.
 - External APIs: no personal details (generic User-Agent, no e-mail even where "polite pools" ask for one).

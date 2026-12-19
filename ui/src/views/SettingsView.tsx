@@ -97,6 +97,25 @@ export function SettingsView({ shell }: { shell: Shell }) {
             }
             onSave={(v) => save({ s2_key: v })}
           />
+          <KeyField
+            label="Tavily API key (web pages)"
+            has={s.has_tavily_key}
+            help={
+              <>
+                Optional: adds a few web pages (how-to guides, official pages) next to the research, marked “Web page” and never used as the evidence for a finding. About 1,000 free
+                searches a month at{" "}
+                <a href="https://www.tavily.com" target="_blank" rel="noopener noreferrer">
+                  tavily.com
+                </a>
+                ; a research run uses one or two.
+              </>
+            }
+            onSave={(v) => save({ tavily_key: v })}
+          />
+          <label className="sch-toggle">
+            <input type="checkbox" checked={s.web_sources} disabled={!s.has_tavily_key} onChange={(e) => save({ web_sources: e.target.checked })} />
+            Include web pages in searches{!s.has_tavily_key && " (needs a Tavily key)"}
+          </label>
           <div className="sch-row sch-mt">
             <button
               className="sch-small"
@@ -112,6 +131,7 @@ export function SettingsView({ shell }: { shell: Shell }) {
             {note && <span className="sch-muted sch-small">{note}</span>}
           </div>
         </section>
+        <MomentumSettings s={s} save={save} />
         <section className="sch-card">
           <h2>System</h2>
           <table className="sch-table">
@@ -135,6 +155,32 @@ export function SettingsView({ shell }: { shell: Shell }) {
         </section>
       </div>
     </>
+  );
+}
+
+function MomentumSettings({ s, save }: { s: Settings; save: (p: SettingsPatch) => Promise<void> }) {
+  const [dir, setDir] = useState(s.momentum_dir);
+  useEffect(() => setDir(s.momentum_dir), [s.momentum_dir]);
+  return (
+    <section className="sch-card">
+      <h2>Momentum</h2>
+      <p className="sch-muted sch-small">
+        Turn a topic's study plan into a habit in Momentum, your habit tracker. Scholar only uses Momentum's command line (<code>uv run momentum …</code>), never its data directly.
+      </p>
+      <label>
+        Momentum's project folder
+        <div className="sch-row">
+          <input className="sch-grow" value={dir} maxLength={400} placeholder="C:CodePersonalAppsMomentum" onChange={(e) => setDir(e.target.value)} />
+          <button className="sch-small" disabled={dir.trim() === s.momentum_dir} onClick={() => save({ momentum_dir: dir.trim() })}>
+            {dir.trim() ? "Save" : "Turn off"}
+          </button>
+        </div>
+      </label>
+      <label className="sch-toggle">
+        <input type="checkbox" checked={s.momentum_auto} disabled={!s.momentum_dir} onChange={(e) => save({ momentum_auto: e.target.checked })} />
+        Log a finished exercise's minutes to its topic's habit
+      </label>
+    </section>
   );
 }
 

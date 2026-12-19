@@ -9,6 +9,7 @@ Evidence tier (strongest first) comes from publication types the providers repor
   case         case report / case series
   opinion      editorial, letter, comment
   preprint     not peer-reviewed (arXiv, medRxiv, OpenAlex type "preprint")
+  web          a web page (Tavily, optional): not research; context and practical detail only
   unknown      the metadata doesn't say; Claude classifies it from the abstract (tier_by = "claude")
 The tier is always shown with where it came from, never folded silently into a ranking.
 """
@@ -20,9 +21,9 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-TIERS = ("synthesis", "guideline", "trial", "observational", "review", "case", "opinion", "preprint", "unknown")
+TIERS = ("synthesis", "guideline", "trial", "observational", "review", "case", "opinion", "preprint", "web", "unknown")
 TIER_WEIGHT = {"synthesis": 1.0, "guideline": 0.9, "trial": 0.75, "observational": 0.55, "review": 0.6,
-               "case": 0.3, "opinion": 0.2, "preprint": 0.35, "unknown": 0.45}
+               "case": 0.3, "opinion": 0.2, "preprint": 0.35, "web": 0.1, "unknown": 0.45}
 
 # Publication-type words (lower case) -> tier, checked strongest first.
 _TYPE_RULES: list[tuple[str, tuple[str, ...]]] = [
@@ -85,6 +86,8 @@ def clean_text(s: str | None, limit: int = 6000) -> str:
 
 
 def tier_of(c: Candidate) -> str:
+    if c.venue_type == "web":
+        return "web"
     words = " | ".join(t.lower() for t in c.pub_types)
     title = c.title.lower()
     # Titles are reliable for the strongest designs, which many records don't type.
@@ -120,6 +123,8 @@ def flags(c: Candidate, tier: str, this_year: int) -> list[dict[str, str]]:
         out.append({"code": "corrected", "kind": "info", "label": "Correction issued"})
     if tier == "preprint":
         out.append({"code": "preprint", "kind": "warning", "label": "Not peer-reviewed"})
+    if tier == "web":
+        out.append({"code": "web", "kind": "warning", "label": "Web page: not research"})
     companies = [f for f in c.funders if _COMPANY_RX.search(f)]
     if companies:
         out.append({"code": "industry", "kind": "warning", "label": f"Funded by a company ({', '.join(companies[:2])})"})
