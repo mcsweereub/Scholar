@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
@@ -126,7 +126,8 @@ def test_cards_crud_and_review_queue(client, store):
     assert queue["cards"][0]["question_title"] and queue["cards"][0]["preview"]["1"] == 0
     r = client.post(f"/api/cards/{c['id']}/review", json={"rating": 3, "answer": "Waking grogginess"}).json()
     assert r["card"]["reps"] == 1 and r["card"]["due"] > TODAY.isoformat() and r["next_in_days"] >= 1
-    assert client.get("/api/review").json()["cards"] == [] and client.get("/api/review").json()["reviewed_today"] == 1
+    assert client.get("/api/review").json()["cards"] == []
+    assert store.reviewed_on(datetime.now(UTC).date().isoformat()) == 1  # reviews are stamped with the real clock, not TODAY
     assert client.post(f"/api/cards/{c['id']}/review", json={"rating": 5}).status_code == 422
     client.put(f"/api/cards/{c['id']}", json={"suspended": True, "back": " Grogginess "})
     assert store.card(c["id"])["suspended"] is True and store.card(c["id"])["back"] == "Grogginess"

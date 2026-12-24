@@ -89,7 +89,7 @@ src/scholar/
   jobs.py         background jobs in two lanes (think, research)
   api/app.py      FastAPI; api/serve.py = `scholar-api --port N` (what the hub starts)
   desktop.py      `scholar-gui`: API on a free port + token, native pywebview window
-  hubcontract.py  backend contract helper (copy of TheInformantGUI's; moves to hub-kit later)
+  hubcontract.py  backend contract helper (copy of Orpheus's shared/hubcontract.py)
 ui/               React + Vite: dist/ (standalone) and dist-module/ (hub module, React external)
   src/views/      Today (home), Review, Topic, Question (Frame · Predict · Sources · Do · Recall · Teach · Answer),
                   Library, Settings

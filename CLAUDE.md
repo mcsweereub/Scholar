@@ -8,7 +8,7 @@ design: pywebview + React + FastAPI, hub contract v1; Orpheus (the hub, formerly
 standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). Template: ../Covr.
 
 ## Rules
-- Keep `hubcontract.py` identical in behaviour to TheInformantGUI's copy, with no scholar imports.
+- Don't edit `hubcontract.py` here: it's a copy of `shared/hubcontract.py` in the Orpheus repo (`scripts/sync-contract.ps1` there updates it).
 - The session token is never optional and only accepted as the X-Hub-Token header. CORS/framing only for
   explicit origins (HUB_ORIGIN, --dev). Request bodies are strict pydantic models (extra="forbid", bounded).
 - Claude only through `claude.complete` (your Claude Code: `claude -p`, `--tools ""`, `--strict-mcp-config`,
