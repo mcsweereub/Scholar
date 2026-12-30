@@ -124,14 +124,30 @@ def sample_answer() -> prompts.AnswerReview:
                     prompts.FollowUp(question="  ", why="blank", angle="sideways")])
 
 
+def sample_report_plan(**over) -> prompts.ReportPlan:
+    return prompts.ReportPlan(**{**sample_plan().model_dump(), "neutral_question": "How do short naps affect afternoon focus in adults?",
+                                 "leading": False, "leading_why": "", "coverage": "covered", "coverage_note": "", **over})
+
+
+def sample_report(**over) -> prompts.Report:
+    base = sample_synthesis().model_dump()
+    base["appraisals"] = [{"source": x, "design": "trial", "who": "12 healthy adults", "relevance": 3, "caveat": "",
+                           "company_funded": False} for x in ("S1", "S2", "S3")]
+    return prompts.Report(**{**base, "short_answer": "Short naps help alertness a little [S1, S2, S99].", "answer_sources": ["S1", "S2"],
+                             "confidence": "high", "confidence_reason": "Two trials agree.",
+                             "would_change": ["A large trial finding no difference."], "same_data": [], **over})
+
+
 class FakeClaude:
     """Stands in for claude.complete: records each call and returns canned answers by schema."""
 
     def __init__(self):
         self.calls: list[dict[str, Any]] = []
         self.fail: str | None = None
+        self.report_plan = sample_report_plan()
+        self.report = sample_report()
 
-    def __call__(self, system, user, schema, *, model, feature="scholar"):
+    def __call__(self, system, user, schema, *, model, feature="scholar", cancelled=None):
         self.calls.append({"system": system, "user": user, "schema": schema, "model": model, "feature": feature})
         if self.fail:
             return Result(None, model, self.fail)
@@ -139,6 +155,10 @@ class FakeClaude:
             return Result(sample_frame(), model, None, 1.0)
         if schema is prompts.ResearchPlan:
             return Result(sample_plan(), model, None, 1.0)
+        if schema is prompts.ReportPlan:
+            return Result(self.report_plan, model, None, 1.0)
+        if schema is prompts.Report:
+            return Result(self.report, model, None, 1.0)
         if schema is prompts.Synthesis:
             return Result(sample_synthesis(), model, None, 1.0)
         if schema is prompts.ExerciseSet:
@@ -187,6 +207,7 @@ class FakeWeb:
         oa["results"][3]["doi"] = "https://doi.org/" + RETRACTED_DOI
         self.openalex = oa
         self.fetcher = Fetcher(None, httpx.Client(transport=httpx.MockTransport(self.handle)))
+        self.fetcher.pace = lambda _host, _seconds: None  # nobody real to be polite to
 
     def handle(self, req: httpx.Request) -> httpx.Response:
         self.requests.append(req)

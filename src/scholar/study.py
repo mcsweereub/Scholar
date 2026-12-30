@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from . import prompts
@@ -19,8 +20,12 @@ from .store import Store, now
 Complete = Callable[..., Result]
 
 
-def _call(complete: Complete, system: str, user: str, schema, settings: dict[str, Any], feature: str) -> Result:
-    res = complete(system, user, schema, model=choose_model(settings.get("model")), feature=feature)
+def _call(complete: Complete, system: str, user: str, schema, settings: dict[str, Any], feature: str,
+          cancelled: Callable[[], bool] | None = None) -> Result:
+    res = complete(system, user, schema, model=choose_model(settings.get("model")), feature=feature,
+                   **({"cancelled": cancelled} if cancelled else {}))
+    if cancelled and cancelled():
+        raise JobError("Stopped.")
     if res.value is None:
         raise JobError(res.error or "Claude didn't answer.")
     return res
@@ -113,34 +118,27 @@ def check_synthesis(syn: dict[str, Any], known: set[str], fallback: str | None) 
     return syn, dropped
 
 
-def research(store: Store, qid: int, complete: Complete, fetcher: Fetcher, *, this_year: int,
-             note: Callable[[str], None] = lambda _m: None, cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
-    q = store.question(qid)
-    if not q:
-        raise JobError("That question no longer exists.")
-    topic = store.topic(q["topic_id"]) or {"name": q["topic_name"], "level": "new"}
-    settings = store.settings()
+@dataclass
+class Gathered:
+    """One search run: what Claude may read (labelled S1..Sn), how to link it to the question, and the search report."""
+    sent: list[tuple[str, dict[str, Any]]]
+    links: list[dict[str, Any]]
+    outcome: search.Outcome
+    report: dict[str, Any]
 
-    note("Planning the searches")
-    res = _call(complete, prompts.plan_system(settings), prompts.plan_user(topic, q), prompts.ResearchPlan, settings, "plan")
-    plan_v: prompts.ResearchPlan = res.value  # type: ignore[assignment]
-    queries = [x.text.strip() for x in plan_v.queries if x.text.strip()][:6]
-    if not queries:
-        raise JobError("Claude didn't suggest any searches. Try again.")
-    if cancelled():
-        raise JobError("Stopped.")
 
-    outcome = search.run(fetcher, search.Plan(queries, list(plan_v.domains), plan_v.orientation.strip()),
+def gather(store: Store, queries: list[prompts.SearchQuery], domains: list[str], orientation: str, fetcher: Fetcher,
+           settings: dict[str, Any], *, this_year: int, note: Callable[[str], None],
+           cancelled: Callable[[], bool]) -> Gathered:
+    """Run the searches, check for retractions and store the shortlist. Shared by the study path and research
+    reports. Nothing is linked to the question yet: that waits until Claude has read the sources, so a stopped or
+    failed run leaves the question's earlier sources and their S-numbers alone."""
+    outcome = search.run(fetcher, search.Plan([x.text for x in queries], list(domains), orientation),
                          keys={"openalex": settings.get("openalex_key", ""), "s2": settings.get("s2_key", ""),
                                "tavily": settings.get("tavily_key", "") if settings.get("web_sources") else ""},
                          this_year=this_year, note=note, cancelled=cancelled)
     if cancelled():
         raise JobError("Stopped.")
-    if not outcome.shortlist:
-        failed = [f"{search.PROVIDER_NAMES[n]}: {r['note']}" for n, r in outcome.providers.items() if r["status"] == "failed"]
-        raise JobError("No sources found." + (" " + "; ".join(failed) if failed else " Try rewording the question."))
-
-    # Store the sources, label them S1..Sn for Claude, and keep what Claude sees.
     sent: list[tuple[str, dict[str, Any]]] = []
     links = []
     for i, c in enumerate(outcome.shortlist):
@@ -150,28 +148,10 @@ def research(store: Store, qid: int, complete: Complete, fetcher: Fetcher, *, th
         label = f"S{i + 1}"
         links.append({"source_id": sid, "label": label, "rank": i, "queries": c.queries})
         sent.append((label, {**values, "id": sid}))
-    store.link_sources(qid, links)
-
-    note(f"Claude is reading {len(sent)} abstracts")
-    res = _call(complete, prompts.synth_system(settings, topic.get("level", "new")),
-                prompts.synth_user(topic, q, sent), prompts.Synthesis, settings, "synthesise")
-    known = {label for label, _ in sent}
-    syn, dropped = check_synthesis(res.value.model_dump(), known, sent[0][0])  # type: ignore[union-attr]
-    syn["model"] = res.model
-    syn["dropped_citations"] = dropped
-
-    by_label = {label: s for label, s in sent}
-    for a in syn["appraisals"]:
-        s = by_label.get(a["source"].strip().upper())
-        if not s:
-            continue
-        store.set_appraisal(qid, s["id"], a)
-        if s["tier"] == "unknown" and a.get("design") and a["design"] != "unknown":
-            store.set_source_tier(s["id"], a["design"])
-
     report = {
-        "queries": [{"text": x.text, "angle": x.angle} for x in plan_v.queries][:6],
-        "domains": list(plan_v.domains),
+        "queries": [{"text": x.text, "angle": x.angle, "found": outcome.query_found[i], "ran": outcome.query_ran[i]}
+                    for i, x in enumerate(queries)],
+        "domains": list(domains),
         "providers": outcome.providers,
         "excluded": outcome.excluded,
         "overview": outcome.overview,
@@ -180,7 +160,59 @@ def research(store: Store, qid: int, complete: Complete, fetcher: Fetcher, *, th
         "checked_updates": outcome.checked_updates,
         "searched_at": now(),
     }
-    store.update_question(qid, {"research": report, "synthesis": syn,
+    return Gathered(sent, links, outcome, report)
+
+
+def failed_services(outcome: search.Outcome) -> list[str]:
+    return [f"{search.PROVIDER_NAMES[n]}: {r['note']}" for n, r in outcome.providers.items() if r["status"] == "failed"]
+
+
+def link_and_appraise(store: Store, qid: int, g: Gathered, appraisals: list[dict[str, Any]]) -> None:
+    store.link_sources(qid, g.links)
+    by_label = dict(g.sent)
+    for a in appraisals:
+        s = by_label.get(a["source"].strip().upper())
+        if not s:
+            continue
+        store.set_appraisal(qid, s["id"], a)
+        if s["tier"] == "unknown" and a.get("design") and a["design"] != "unknown":
+            store.set_source_tier(s["id"], a["design"])
+
+
+def research(store: Store, qid: int, complete: Complete, fetcher: Fetcher, *, this_year: int,
+             note: Callable[[str], None] = lambda _m: None, cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    q = store.question(qid)
+    if not q:
+        raise JobError("That question no longer exists.")
+    topic = store.topic(q["topic_id"]) or {"name": q["topic_name"], "level": "new"}
+    settings = store.settings()
+
+    note("Planning the searches")
+    res = _call(complete, prompts.plan_system(settings), prompts.plan_user(topic, q), prompts.ResearchPlan, settings, "plan",
+                cancelled)
+    plan_v: prompts.ResearchPlan = res.value  # type: ignore[assignment]
+    queries = [x for x in plan_v.queries if x.text.strip()][:6]
+    if not queries:
+        raise JobError("Claude didn't suggest any searches. Try again.")
+
+    g = gather(store, queries, list(plan_v.domains), plan_v.orientation.strip(), fetcher, settings, this_year=this_year,
+               note=note, cancelled=cancelled)
+    sent = g.sent
+    if not sent:
+        failed = failed_services(g.outcome)
+        raise JobError("No sources found." + (" " + "; ".join(failed) if failed else " Try rewording the question."))
+
+    note(f"Claude is reading {len(sent)} abstracts")
+    res = _call(complete, prompts.synth_system(settings, topic.get("level", "new")),
+                prompts.synth_user(topic, q, sent), prompts.Synthesis, settings, "synthesise",
+                cancelled)
+    known = {label for label, _ in sent}
+    syn, dropped = check_synthesis(res.value.model_dump(), known, sent[0][0])  # type: ignore[union-attr]
+    syn["model"] = res.model
+    syn["dropped_citations"] = dropped
+
+    link_and_appraise(store, qid, g, syn["appraisals"])
+    store.update_question(qid, {"research": g.report, "synthesis": syn,
                                 **({"stage": "research"} if q["stage"] in ("frame", "predict") else {})})
     return {"question_id": qid, "sources": len(sent), "dropped_citations": dropped}
 
@@ -384,6 +416,12 @@ def calibration(checks: list[dict[str, Any]]) -> dict[str, Any] | None:
             "brier": round(sum((p - o) ** 2 for p, o in pts) / n, 3)}
 
 
+def all_checks(store: Store) -> list[dict[str, Any]]:
+    """Every checked prediction that counts towards your calibration: not the ones made after reading a report."""
+    return [c for q in store.questions() if not q["answer_seen_at"]
+            for c in (q.get("answer_review") or {}).get("predictions") or []]
+
+
 def review_answer(store: Store, qid: int, complete: Complete, note: Callable[[str], None] = lambda _m: None) -> dict[str, Any]:
     q = store.question(qid)
     if not q:
@@ -416,6 +454,7 @@ def review_answer(store: Store, qid: int, complete: Complete, note: Callable[[st
     r["missing"] = [_clean_citations(m, known) for m in r["missing"] if m.strip()]
     r["follow_ups"] = [{**f, "why": _clean_citations(f["why"], known), "added_id": None}
                        for f in r["follow_ups"][:6] if f["question"].strip()]
-    r.update(calibration=calibration(checks), model=res.model, at=now())
+    # Guesses made after reading a report say nothing about how good your guesses are.
+    r.update(calibration=None if q["answer_seen_at"] else calibration(checks), model=res.model, at=now())
     store.update_question(qid, {"answer_review": r, "answered_at": now(), "stage": "answered"})
     return {"question_id": qid}

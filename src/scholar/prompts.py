@@ -9,6 +9,9 @@ Calls:
   search. Claude can't search: the backend runs these against scholarly APIs.
 - synthesise: what the fetched sources show, citing only their ids (S1, S2...). The backend drops
   any id it didn't send, so a made-up source can't reach the learner.
+- report plan / report: the same two calls for a research report (no study steps). The plan also rewords the
+  question neutrally and says whether scholarly databases cover the subject; the report call sees only the
+  neutral wording, never what was typed.
 - exercises: practical things to do with what the sources found (experiment, build, observe, apply,
   explain, claim check, problem), each with steps and a check. Ids are checked the same way.
 - feedback: on what you did and what happened, against the exercise's check and the evidence.
@@ -295,7 +298,7 @@ def plan_user(topic: dict[str, Any], question: dict[str, Any]) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-def source_block(label: str, s: dict[str, Any]) -> str:
+def source_block(label: str, s: dict[str, Any], *, funding: bool = False) -> str:
     head = [f"[{label}] {s['title']}" + (f" ({s['year']})" if s.get("year") else "")]
     meta = [x for x in [s.get("authors"), s.get("venue")] if x]
     if meta:
@@ -306,6 +309,8 @@ def source_block(label: str, s: dict[str, Any]) -> str:
         head.append(f"Cited {s['cited_by']} times")
     if s.get("flags"):
         head.append("Flags: " + "; ".join(f["label"] for f in s["flags"]))
+    if funding and s.get("funders"):
+        head.append("Funders: " + "; ".join(s["funders"][:6]))
     body = s.get("abstract") or ""
     if len(body) > 2200:
         body = body[:2200].rsplit(" ", 1)[0] + " …"
@@ -319,6 +324,93 @@ def synth_user(topic: dict[str, Any], question: dict[str, Any], sources: list[tu
              _block("sources", "\n\n".join(source_block(label, s) for label, s in sources)),
              "Say what these sources show about my question."]
     return "\n\n".join(p for p in parts if p)
+
+
+# -- research reports (report.py): the same two calls, without a learner to teach ------------------
+
+class ReportPlan(ResearchPlan):
+    neutral_question: str = Field(
+        description="The question in one neutral sentence that could come out either way: no presumed answer, no loaded or "
+                    "one-sided words, nothing the asker seems to want to hear. 'Why is X bad for you?' becomes 'How does X "
+                    "affect health in adults?'. A bare topic becomes the main question people ask about it. Keep the subject "
+                    "and scope that were asked for.")
+    leading: bool = Field(description="True if the wording as asked presumes an answer, leans to one side or uses loaded words.")
+    leading_why: str = Field(default="", description="If leading: one short sentence on what it presumed. Otherwise ''.")
+    coverage: Literal["covered", "partly", "not_covered"] = Field(
+        description="Whether scholarly databases hold research that could answer this. not_covered = products, prices, news, "
+                    "current events, what the law says, local or personal facts. partly = research covers one side of it "
+                    "(e.g. whether a kind of product works, but not which one to buy).")
+    coverage_note: str = Field(default="", description="For partly or not_covered: one or two plain sentences on what research "
+                                                       "can't tell them here and what kind of source would (e.g. official "
+                                                       "guidance, the legislation, independent product tests). Otherwise ''.")
+
+
+class ReportAppraisal(Appraisal):
+    company_funded: bool = Field(default=False, description="True only if the funders or abstract name a company with a stake "
+                                                            "in the result.")
+
+
+class SameData(BaseModel):
+    sources: list[str] = Field(description="Two or more ids.")
+    why: str = Field(description="A few words: 'both report the same trial', 'S2 pools S5', 'same cohort'.")
+
+
+class Report(Synthesis):
+    appraisals: list[ReportAppraisal] = Field(description="One for EVERY source you cite, and any other relevant one.")  # type: ignore[assignment]
+    short_answer: str = Field(
+        description="2 or 3 plain sentences that answer the question, for someone who reads nothing else. Say how big and for "
+                    "whom where the sources allow. Follow each claim with its ids, like [S1]. If the sources don't answer it, "
+                    "say so.")
+    answer_sources: list[str] = Field(description="Only the ids whose evidence supports the short answer: not ones that oppose it "
+                                                  "or merely mention the subject. [] if nothing does.")
+    confidence: Literal["high", "medium", "low", "none"] = Field(
+        description="How far to trust the short answer: high = several good independent studies agree; medium = good evidence with "
+                    "real limits; low = thin, indirect or conflicting; none = no good evidence was found.")
+    confidence_reason: str = Field(description="One or two plain sentences: the main reason it's that sure and no surer.")
+    would_change: list[str] = Field(description="1-3 specific findings that would change the short answer, e.g. 'A large trial in "
+                                                "people over 65 finding no difference'.")
+    same_data: list[SameData] = Field(description="Groups of sources that rest on the same study, dataset or cohort, or where one "
+                                                  "pools another. [] if none.")
+
+
+REPORT_PLAN_RULES = """
+
+This is for a research report, not for study. The words in <question> are what someone typed and may lean \
+towards an answer. First reword it neutrally, then plan every search from the neutral wording. Judge honestly \
+whether scholarly databases cover the subject: saying they don't is better than a report stretched from weak papers."""
+
+REPORT_RULES = """
+
+You are writing a research report for someone who wants a balanced answer and will do no study steps. Also:
+- Answer first, in everyday words. Then give the evidence, strongest first.
+- You read abstracts only, not full papers. Don't imply more.
+- Papers by the same team, or on the same data, are one line of evidence: list them in same_data and don't \
+count them as agreeing with each other.
+- Look as hard for reasons the main answer could be wrong as for reasons it's right. opposing_view is the \
+strongest case against the short answer, stated as its supporters would. If the sources hold none, use null \
+and don't invent one.
+- Say nothing about what the reader hoped or seemed to believe."""
+
+
+def report_plan_system(settings: dict[str, Any]) -> str:
+    return plan_system(settings) + REPORT_PLAN_RULES
+
+
+def report_plan_user(topic_name: str, text: str) -> str:
+    parts = [_block("topic", f"Name: {topic_name}") if topic_name else "", _block("question", text),
+             "Reword this neutrally, say whether research covers it, and plan the searches."]
+    return "\n\n".join(p for p in parts if p)
+
+
+def report_system(settings: dict[str, Any]) -> str:
+    return synth_system(settings, "new") + REPORT_RULES
+
+
+def report_user(neutral_question: str, sources: list[tuple[str, dict[str, Any]]]) -> str:
+    """Only the neutral wording: the words as typed never reach the call that writes the answer."""
+    return "\n\n".join([_block("question", f"Question: {neutral_question}"),
+                        _block("sources", "\n\n".join(source_block(label, s, funding=True) for label, s in sources)),
+                        "Write the report on what these sources show."])
 
 
 # -- exercises (Do) --------------------------------------------------------------------------------
@@ -690,7 +782,9 @@ def answer_user(topic: dict[str, Any], question: dict[str, Any], sources: list[d
                       for pid, prompt, guess, conf in prediction_items(question))
     extra = _takeaways(exercises or [])
     parts = [_block("topic", f"Name: {topic['name']}"), _block("question", _question_text(question)),
-             _block("predictions", preds or "(I didn't make any predictions.)"),
+             _block("predictions", (preds or "(I didn't make any predictions.)")
+                    + ("\n\nNote: I had already read a report on the evidence before I wrote these, so they aren't blind "
+                       "guesses. Don't call a right one good foresight." if question.get("answer_seen_at") else "")),
              _block("evidence", evidence_text(question.get("synthesis") or {}, sources) + ("\n\n" + extra if extra else "")),
              _block("my_answer", answer), "Compare my predictions and my answer with the evidence, and suggest what to ask next."]
     return "\n\n".join(p for p in parts if p)

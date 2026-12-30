@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import APP_ID, claude, srs, study
 from .. import momentum as mo
+from .. import report as reports
 from .. import settings as paths
 from ..hubcontract import HubGuard, SecurityHeaders
 from ..jobs import Job, JobError, Jobs, QueueFull
@@ -65,6 +66,18 @@ class PlanLogIn(Strict):
 
 class ResearchIn(Strict):
     skip_prediction: bool = False  # search without locking any guesses (they're locked empty)
+
+
+class ReportIn(Strict):
+    """Research mode: a question (or just a subject) in, a report out."""
+    text: str = Field(min_length=3, max_length=500)
+    topic_id: int | None = None
+    topic_name: str | None = Field(default=None, max_length=80)  # blank: filed under DEFAULT_REPORT_TOPIC
+
+
+class ReportRunIn(Strict):
+    update: bool = False  # repeat the same searches and list what's new since last time
+    anyway: bool = False  # search even though the subject looks outside what research papers cover
 
 
 class TopicIn(Strict):
@@ -252,6 +265,13 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
             raise HTTPException(404, "No such question.")
         return q
 
+    def study_or_409(qid: int) -> dict[str, Any]:
+        """A question on the study path. A report has no stages until "Study this" makes a study question from it."""
+        q = question_or_404(qid)
+        if q["mode"] != "study":
+            raise HTTPException(409, "This is a research report. Choose “Study this” to work through it.")
+        return q
+
     def submit(kind: str, label: str, work, *, lane: str = "think", question_id: int | None = None) -> dict[str, Any]:
         try:
             return {"job": job_runner.submit(kind, label, work, lane=lane, question_id=question_id)}
@@ -407,6 +427,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         children = [c for c in store.questions(q["topic_id"]) if c["parent_id"] == qid]
         return {"question": q, "topic": store.topic(q["topic_id"]),
                 "parent": store.question(q["parent_id"]) if q["parent_id"] else None,
+                "study_id": (store.one("SELECT id FROM questions WHERE from_report = ?", (qid,)) or {}).get("id"),
                 "children": children, "sources": store.question_sources(qid), "exercises": store.exercises(qid),
                 "attempts": store.attempts(qid), "cards": store.cards(qid), "jobs": job_runner.recent(qid)[:10]}
 
@@ -428,7 +449,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
 
     @app.post("/api/questions/{qid}/frame")
     def frame(qid: int) -> dict[str, Any]:
-        question_or_404(qid)
+        study_or_409(qid)
 
         def work(job: Job):
             return study.frame(store, qid, complete_fn, job.note)
@@ -439,7 +460,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
     def apply_frame(qid: int, body: ApplyFrameIn) -> dict[str, Any]:
         """Keep a wording, the sub-questions and the prediction prompts you chose. Guesses you've
         already written for a prompt that's still there are kept."""
-        q = question_or_404(qid)
+        q = study_or_409(qid)
         if q["predicted_at"]:
             raise HTTPException(409, "Your predictions are locked in, so the framing can't change now.")
         old = {p["prompt"]: p for p in q["predictions"]}
@@ -450,7 +471,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
 
     @app.put("/api/questions/{qid}/predictions")
     def save_predictions(qid: int, body: PredictionsIn) -> dict[str, Any]:
-        q = question_or_404(qid)
+        q = study_or_409(qid)
         if q["predicted_at"]:
             raise HTTPException(409, "Your predictions are locked in.")
         preds = [{"prompt": p.prompt.strip(), "guess": p.guess.strip(), "confidence": p.confidence} for p in body.predictions]
@@ -463,7 +484,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
     def lock_predictions(qid: int) -> dict[str, Any]:
         """Commit to your guesses before reading anything. They can't be edited afterwards, which is
         what makes comparing them with the evidence worth doing."""
-        q = question_or_404(qid)
+        q = study_or_409(qid)
         if q["predicted_at"]:
             return {"question": q}
         if not q["overall_guess"].strip() and not any(p.get("guess", "").strip() for p in q["predictions"]):
@@ -475,7 +496,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
     def research(qid: int, body: ResearchIn) -> dict[str, Any]:
         """Find sources: Claude plans the searches, the backend runs them, Claude reads the abstracts.
         Predictions come first: you can't un-read the evidence."""
-        q = question_or_404(qid)
+        q = study_or_409(qid)
         if not q["predicted_at"]:
             if not body.skip_prediction:
                 raise HTTPException(409, "Lock in your predictions first, or choose to search without predicting.")
@@ -495,6 +516,58 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
 
         return submit("research", "Finding sources", work, lane="research", question_id=qid)
 
+    # -- research reports ----------------------------------------------------------------------
+    def report_job(qid: int, *, update: bool = False, anyway: bool = False) -> dict[str, Any]:
+        this_year = today_fn().year
+
+        def work(job: Job):
+            try:
+                return reports.write(store, qid, complete_fn, fetcher_, this_year=this_year, update=update, anyway=anyway,
+                                     note=job.note, cancelled=job.cancel.is_set)
+            except JobError:
+                raise
+            except Exception as e:  # noqa: BLE001 - a provider or parsing surprise: say what, keep the worker
+                raise JobError(f"The report failed: {e.__class__.__name__}: {e}") from e
+
+        return submit("report", "Updating your report" if update else "Writing your report", work, lane="research", question_id=qid)
+
+    @app.post("/api/reports")
+    def add_report(body: ReportIn) -> dict[str, Any]:
+        """Ask for a report: creates the question and starts writing straight away."""
+        if body.topic_id is not None:
+            topic = topic_or_404(body.topic_id)
+        else:
+            topic = store.report_topic(body.topic_name or "")
+        q = store.add_question(topic["id"], body.text, mode="research")
+        try:
+            job = report_job(q["id"])
+        except HTTPException:  # too many jobs waiting: don't leave an empty report behind
+            store.delete_question(q["id"])
+            raise
+        return {"question": store.question(q["id"]), **job}
+
+    @app.post("/api/questions/{qid}/report")
+    def rerun_report(qid: int, body: ReportRunIn) -> dict[str, Any]:
+        """Write it (again), or update it."""
+        q = question_or_404(qid)
+        if q["mode"] != "research":
+            raise HTTPException(409, "This question is on the study path: search again from its Sources.")
+        if busy("report", qid):
+            raise HTTPException(409, "Already working on this report.")
+        if body.update and not q["report"]:
+            raise HTTPException(409, "There's no report to update yet.")
+        return report_job(qid, update=body.update, anyway=body.anyway)
+
+    @app.post("/api/questions/{qid}/study")
+    def study_report(qid: int) -> dict[str, Any]:
+        """Take a finished report into the study path (a linked question with the same evidence)."""
+        q = question_or_404(qid)
+        if q["mode"] != "research":
+            raise HTTPException(409, "This question is already on the study path.")
+        if not q["synthesis"]:
+            raise HTTPException(409, "There's no evidence in this report to study.")
+        return {"question": store.study_from_report(qid)}
+
     # -- exercises (Do) ------------------------------------------------------------------------
     def exercise_or_404(eid: int) -> dict[str, Any]:
         e = store.exercise(eid)
@@ -508,7 +581,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
     @app.post("/api/questions/{qid}/exercises/generate")
     def generate_exercises(qid: int, body: GenerateIn) -> dict[str, Any]:
         """Claude designs practical exercises from what the sources found."""
-        q = question_or_404(qid)
+        q = study_or_409(qid)
         if not q["synthesis"]:
             raise HTTPException(409, "Find sources first: exercises are built from what they say.")
         if busy("exercises", qid):
@@ -522,7 +595,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
 
     @app.post("/api/questions/{qid}/exercises")
     def add_exercise(qid: int, body: ExerciseIn) -> dict[str, Any]:
-        q = question_or_404(qid)
+        q = study_or_409(qid)
         if len(store.exercises(qid)) >= study.MAX_EXERCISES:
             raise HTTPException(409, "This question has as many exercises as it can hold. Remove some first.")
         values = body.model_dump()
@@ -620,7 +693,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         return submit(a["kind"], label, work, question_id=a["question_id"])
 
     def new_attempt(qid: int, kind: str, body: AttemptIn) -> dict[str, Any]:
-        q = question_or_404(qid)
+        q = study_or_409(qid)
         if not q["synthesis"]:
             raise HTTPException(409, "Find sources first: your writing is checked against what they say.")
         if busy(kind, qid):
@@ -714,7 +787,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
     def save_answer(qid: int, body: AnswerIn) -> dict[str, Any]:
         """Your answer in your own words. With review: Claude compares it and your locked predictions with
         the evidence (the reveal), and suggests follow-up questions."""
-        q = question_or_404(qid)
+        q = study_or_409(qid)
         answer = body.answer.strip()
         if body.review:
             if not q["synthesis"]:
@@ -735,7 +808,7 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
     @app.post("/api/questions/{qid}/followups")
     def add_followups(qid: int, body: FollowUpsIn) -> dict[str, Any]:
         """Add follow-up questions under this one (same topic). Ones suggested by the reveal are marked added."""
-        q = question_or_404(qid)
+        q = study_or_409(qid)
         added = []
         for f in body.questions:
             child = store.add_question(q["topic_id"], f.text, why=f.why.strip(), parent_id=qid)
@@ -756,9 +829,8 @@ def create_app(store: Store, *, token: str, origins: list[str] | None = None, do
         ex = store.planned_exercises(today)
         for e in ex:
             e["question_title"] = e["question_title"] or e["question_text"]
-        checks = [c for q in store.questions() for c in (q.get("answer_review") or {}).get("predictions") or []]
         return {"today": today, "cards": store.card_counts(today), "reviewed_today": store.reviewed_on(today), "exercises": ex,
-                "calibration": study.calibration(checks),
+                "calibration": study.calibration(study.all_checks(store)),
                 "answered": sum(1 for q in store.questions() if q["stage"] == "answered")}
 
     @app.get("/api/notifications")

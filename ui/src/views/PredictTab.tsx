@@ -84,10 +84,19 @@ export function PredictTab({ ctx }: { ctx: QCtx }) {
         {locked ? (
           <div className="sch-banner sch-banner-info">
             <span>
-              <strong>Locked in</strong> {new Date(q.predicted_at!).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}. You'll compare these with what the evidence says once you've read the
-              sources.
+              <strong>Locked in</strong> {new Date(q.predicted_at!).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}. {q.answer_seen_at
+                ? "You'd already read the report, so these don't count towards your calibration."
+                : "You'll compare these with what the evidence says once you've read the sources."}
             </span>
           </div>
+        ) : q.answer_seen_at ? (
+          <section className="sch-card sch-lead">
+            <h2>You've already seen the answer</h2>
+            <p>
+              You read the report on this first, so these can't be blind guesses. Write down what you remember or expect anyway: it still shows you what stuck. They won't count towards your
+              calibration.
+            </p>
+          </section>
         ) : (
           <section className="sch-card sch-lead">
             <h2>Guess before you read</h2>
@@ -173,8 +182,12 @@ export function PredictTab({ ctx }: { ctx: QCtx }) {
           </section>
         ) : (
           <section className="sch-card sch-next">
-            <h2>Next: find the evidence</h2>
-            <p className="sch-muted">Scholar searches research papers, checks them for retractions, and gives you a short reading list with what the evidence says.</p>
+            <h2>{q.answer_seen_at ? "Next: the evidence" : "Next: find the evidence"}</h2>
+            <p className="sch-muted">
+              {q.answer_seen_at
+                ? "The sources from your report are already there, with a short reading list."
+                : "Scholar searches research papers, checks them for retractions, and gives you a short reading list with what the evidence says."}
+            </p>
             <button className="sch-primary" onClick={() => ctx.goTab("research")}>
               Go to Sources →
             </button>

@@ -7,6 +7,7 @@ import { FrameTab } from "./FrameTab";
 import { AnswerTab } from "./AnswerTab";
 import { DoTab } from "./DoTab";
 import { PredictTab } from "./PredictTab";
+import { ReportView } from "./ReportView";
 import { RecallTab, TeachTab } from "./RememberTabs";
 import { SourcesTab } from "./SourcesTab";
 
@@ -31,7 +32,11 @@ export function QuestionView({ shell, questionId, initialTab }: { shell: Shell; 
       (r) => {
         setD(r);
         const running = r.jobs.find((j) => j.state === "queued" || j.state === "running") ?? null;
-        setJob((cur) => running ?? (cur && cur.state !== "done" ? cur : null));
+        setJob((cur) => {
+          // The job as it is now, not as it was when it started: a stopped or failed one is no longer running.
+          const latest = running ?? (cur && (r.jobs.find((j) => j.id === cur.id) ?? cur));
+          return latest && latest.state !== "done" ? latest : null;
+        });
       },
       (e) => setError(String(e.message)),
     );
@@ -67,7 +72,7 @@ export function QuestionView({ shell, questionId, initialTab }: { shell: Shell; 
   };
 
   async function remove() {
-    if (!window.confirm("Delete this question and everything you've written for it?")) return;
+    if (!window.confirm("Delete this question and everything in it?")) return;
     await api.deleteQuestion(q.id);
     shell.changed();
     shell.go("topic", q.topic_id);
@@ -87,11 +92,16 @@ export function QuestionView({ shell, questionId, initialTab }: { shell: Shell; 
             </button>
           </>
         )}
+        {q.from_report && (
+          <button className="sch-link sch-push" onClick={() => shell.go("question", q.from_report!)}>
+            Your report on this
+          </button>
+        )}
       </div>
       <header className="sch-page-head">
         <div className="sch-grow">
           <h1 className="sch-q-title">{q.title}</h1>
-          {q.title !== q.text && <p className="sch-muted sch-small">You first asked: “{q.text}”</p>}
+          {q.title !== q.text && q.mode === "study" && <p className="sch-muted sch-small">You first asked: “{q.text}”</p>}
         </div>
         <div className="sch-row">
           <span className="sch-muted sch-small">Started {timeAgo(q.created_at)}</span>
@@ -101,6 +111,8 @@ export function QuestionView({ shell, questionId, initialTab }: { shell: Shell; 
         </div>
       </header>
       <ErrorNote error={error} onClose={() => setError(null)} />
+      {q.mode === "research" ? <ReportView ctx={ctx} /> : (
+      <>
       <nav className="sch-stepper" aria-label="Stages">
         {STAGES.map((s, i) => (
           <button
@@ -123,6 +135,8 @@ export function QuestionView({ shell, questionId, initialTab }: { shell: Shell; 
       {shown === "recall" && <RecallTab ctx={ctx} />}
       {shown === "teach" && <TeachTab ctx={ctx} />}
       {shown === "answered" && <AnswerTab ctx={ctx} />}
+      </>
+      )}
     </>
   );
 }

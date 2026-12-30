@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useApi } from "../api";
 import type { Shell } from "../App";
 import type { Level, Question, Topic } from "../types";
-import { AutoText, ErrorNote, StageBadge, timeAgo } from "../ui";
+import { AutoText, ErrorNote, QuestionBadge, timeAgo } from "../ui";
 import { NewQuestion } from "./NewQuestion";
 import { PlanCard } from "./PlanCard";
 
@@ -63,7 +63,7 @@ export function TopicView({ shell, topicId }: { shell: Shell; topicId: number })
           {q.answer && q.stage === "answered" && <span className="sch-small sch-q-answer">{q.answer.length > 180 ? q.answer.slice(0, 180).trimEnd() + "…" : q.answer}</span>}
           <span className="sch-muted sch-small">{timeAgo(q.updated_at)}</span>
         </span>
-        <StageBadge stage={q.stage} />
+        <QuestionBadge q={q} />
       </button>
       {kids(q.id).length > 0 && <ul className="sch-q-list sch-q-kids">{kids(q.id).map(renderQ)}</ul>}
     </li>

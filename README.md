@@ -5,7 +5,40 @@ about, and Scholar takes you through studying it properly: sharpening the questi
 read, credible sources (research papers first), practical exercises, recall and teaching. See
 [PLAN.md](PLAN.md) for the whole design and the principles behind it.
 
-**Built so far (stages 1–5 of 6):**
+There are two ways in. **Study** is the path below. **Research** skips it: ask, and get a balanced, cited report.
+
+## Research: just the answer
+
+Choose **Research** where you ask a question (or run `scholar research "QUESTION"`). One to three minutes later you have
+a report, always in this order: the short answer with how far to trust it and why; what the evidence shows, strongest
+first; where studies disagree and the strongest case against; what isn't known; what would change the answer; the
+sources (evidence type, year, funding, warnings); and how it was searched, including what failed and what was left out.
+You can **Stop** it at any point. Reports are based on abstracts, not full papers, and say so.
+
+It uses the same searches, retraction checks and citation checks as studying. On top of those, code (not Claude) makes
+sure that:
+
+- **Your wording doesn't steer it.** A leading question is put neutrally, both wordings are shown, and the call that
+  writes the answer only sees the neutral one.
+- **Both sides are searched for.** There's always a search for contrary evidence and one for systematic reviews. If the
+  contrary one fails, confidence can't go above low.
+- **Confidence is capped by the evidence**, whatever Claude says, with the reasons shown:
+
+  | The answer rests on | At most |
+  |---|---|
+  | nothing usable (web pages, tangential or doubted papers) | no good evidence |
+  | one study, only preprints, only company-funded work, only opinion or case reports, only titles | low |
+  | one review, sources that conflict, or abstracts only (so every report, for now) | medium |
+
+- **One team counts once.** Papers sharing authors, or the same data, are one line of evidence.
+- **It says when research can't answer.** For prices, products, news or law it says so and points elsewhere, instead of
+  stretching weak papers. You can still tell it to search.
+
+**Update** repeats the same searches, skipping the cache, and lists what's new since last time, including papers since
+retracted. If nothing is new, the report stays as it is. **Study this** makes a linked study question with the same
+sources; its predictions don't count towards your calibration, because you've already seen the answer.
+
+## Study: the full path
 
 1. **Ask.** A question, its topic (new or existing, with how well you know it), and three optional
    reflections: why it matters to you, what you already know or believe, what a good answer would let you do.
@@ -70,7 +103,9 @@ Topics hold what you know about the area; questions can have follow-ups (a quest
   Claude Code session can add a question ("put this in Scholar"), tell you what's due, or quiz you on your due
   cards (you choose each rating). It won't answer a question before you've made your predictions. The skill
   uses the `scholar` CLI: `scholar topics | questions | show ID | today | due | card ID [--reveal] | grade ID
-  again|hard|good|easy | ask TOPIC "QUESTION"`, each with `--json`.
+  again|hard|good|easy | ask TOPIC "QUESTION" | research "QUESTION" [--topic T] [--anyway] | research --update ID`, each
+  with `--json`. Only `research` calls Claude; its progress goes to stderr and Ctrl+C stops it. After an update to
+  Scholar, run `install-skill` again to get the new commands.
 
 It runs as a standalone Windows app and plugs into MyHub as a module, with the same hub contract as
 [Covr](../Covr), [Momentum](../Momentum) and the others.
@@ -85,13 +120,14 @@ src/scholar/
   sources/        net.py (HTTP + week-long cache), providers.py (OpenAlex, Europe PMC, Semantic Scholar,
                   arXiv, Crossref, Wikipedia), model.py (evidence tiers, flags, dedupe), search.py (run a plan)
   study.py        gathers the material, calls Claude, stores the result
+  report.py       research reports: neutral wording, balanced searches, confidence caps, update, plain-text version
   claude.py       runs your Claude Code headless: `claude -p`, no tools, --json-schema, usage to MyHub
   jobs.py         background jobs in two lanes (think, research)
   api/app.py      FastAPI; api/serve.py = `scholar-api --port N` (what the hub starts)
   desktop.py      `scholar-gui`: API on a free port + token, native pywebview window
   hubcontract.py  backend contract helper (copy of Orpheus's shared/hubcontract.py)
 ui/               React + Vite: dist/ (standalone) and dist-module/ (hub module, React external)
-  src/views/      Today (home), Review, Topic, Question (Frame · Predict · Sources · Do · Recall · Teach · Answer),
+  src/views/      Today (home), Review, Topic, Question (Frame · Predict · Sources · Do · Recall · Teach · Answer), Report,
                   Library, Settings
 manifest.json     hub contract: how to start the backend and where the module / iframe UI is
 ```

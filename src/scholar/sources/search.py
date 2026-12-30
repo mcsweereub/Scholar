@@ -41,7 +41,9 @@ class Outcome:
     overview: dict[str, str] | None = None
     total_found: int = 0
     checked_updates: int = 0
-    notes: list[str] = field(default_factory=list)
+    found: list[Candidate] = field(default_factory=list)      # every work found, before the shortlist
+    query_found: list[int] = field(default_factory=list)      # results per query (all providers, before merging)
+    query_ran: list[bool] = field(default_factory=list)       # whether any research database answered that query
 
 
 def choose_providers(domains: list[str], keys: dict[str, str]) -> dict[str, str]:
@@ -84,16 +86,24 @@ def run(fetcher: Fetcher, plan: Plan, *, keys: dict[str, str], this_year: int, p
 
     jobs = [(n, i, q) for n in active for i, q in enumerate(plan.queries) if n != "web" or i < WEB_QUERIES]
     found: list[Candidate] = []
+    query_found, query_ran = [0] * len(plan.queries), [False] * len(plan.queries)
+    errors: dict[str, list[str]] = {}
     with ThreadPoolExecutor(max_workers=6) as pool:
-        for name, _qi, res in pool.map(lambda a: one(*a), jobs):
+        for name, qi, res in pool.map(lambda a: one(*a), jobs):
             r = report.setdefault(name, {"status": "ok", "found": 0, "note": ""})
             if isinstance(res, FetchError):
-                if r["found"] == 0:
-                    r.update(status="failed", note=str(res))
+                errors.setdefault(name, []).append(str(res))
                 continue
-            r.update(status="ok", note="")
             r["found"] += len(res)
+            query_found[qi] += len(res)
+            query_ran[qi] = query_ran[qi] or name != "web"
             found += res
+    for name, errs in errors.items():  # a partly failed service still counts as searched, but says so
+        n = sum(1 for j in jobs if j[0] == name)
+        if len(errs) == n:
+            report[name].update(status="failed", note=errs[-1])
+        else:
+            report[name]["note"] = f"{len(errs)} of {n} searches failed: {errs[-1]}"
     if cancelled():
         return Outcome([], [], report)
 
@@ -159,4 +169,5 @@ def run(fetcher: Fetcher, plan: Plan, *, keys: dict[str, str], this_year: int, p
         except FetchError as e:
             report["wikipedia"] = {"status": "failed", "found": 0, "note": str(e)}
 
-    return Outcome(picked, excluded, report, overview, total_found=len(merged), checked_updates=checked)
+    return Outcome(picked, excluded, report, overview, total_found=len(merged), checked_updates=checked,
+                   found=merged, query_found=query_found, query_ran=query_ran)

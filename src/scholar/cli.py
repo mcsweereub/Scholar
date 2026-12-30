@@ -1,19 +1,24 @@
 """`scholar`: Scholar from the command line, and for the Claude Code skill (`scholar install-skill`).
 
-It reads and writes Scholar's own database (the app picks the changes up through the revision counter). It never
-calls Claude and never touches a question's framing or locked predictions: framing, predicting, the search and
-the reveal happen in the app, in that order, so the guesses come before any evidence.
+It reads and writes Scholar's own database (the app picks the changes up through the revision counter). Only
+`research` calls Claude: it writes a report, for when you want the answer rather than to study it. Nothing here
+touches a question's framing or locked predictions: on the study path, framing, predicting, the search and the
+reveal happen in the app, in that order, so the guesses come before any evidence.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
+import threading
 from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import settings, srs, study
+from . import claude, report, settings, srs, study
+from .jobs import JobError
+from .sources.net import Fetcher
 from .store import LEVELS, Store
 
 RATINGS = {"again": 1, "hard": 2, "good": 3, "easy": 4}
@@ -34,6 +39,14 @@ def _store(args: argparse.Namespace) -> Store:
 
 def _today() -> date:
     return date.today()
+
+
+def _complete():
+    return claude.complete
+
+
+def _fetcher() -> Fetcher:
+    return Fetcher(settings.data_dir() / "cache")
 
 
 def _question(store: Store, qid: int) -> dict[str, Any]:
@@ -65,7 +78,8 @@ def cmd_topics(args: argparse.Namespace) -> int:
 
 
 def _q_row(q: dict[str, Any]) -> dict[str, Any]:
-    return {"id": q["id"], "topic": q["topic_name"], "question": q["title"], "stage": q["stage"],
+    return {"id": q["id"], "topic": q["topic_name"], "question": q["title"], "mode": q["mode"],
+            "stage": "report" if q["mode"] == "research" else q["stage"],
             "parent_id": q["parent_id"], "predictions_locked": bool(q["predicted_at"]), "updated_at": q["updated_at"]}
 
 
@@ -78,11 +92,27 @@ def cmd_questions(args: argparse.Namespace) -> int:
     return 0
 
 
+def _show_report(args: argparse.Namespace, store: Store, q: dict[str, Any], **extra: Any) -> None:
+    sources = store.question_sources(q["id"])
+    rep = {k: v for k, v in (q["report"] or {}).items() if k != "found"}  # `found` only serves the next update
+    syn = q["synthesis"] or {}
+    data = {**_q_row(q), "question_id": q["id"], **extra, "report": rep or None,
+            "evidence": {k: syn.get(k) for k in ("findings", "disagreements", "opposing_view", "gaps")} if syn else None,
+            "search": q["research"],
+            "sources": [{k: s[k] for k in ("label", "title", "authors", "year", "venue", "tier", "funders", "flags", "doi", "url")}
+                        for s in sources]}
+    text = report.to_text(q, sources) if rep else f"{q['title']}\nNo report yet."
+    _out(args, data, f"{text}\n\n{_link('question:' + str(q['id']))}")
+
+
 def cmd_show(args: argparse.Namespace) -> int:
     """A question's state. The evidence and the reveal only exist once the guesses were locked."""
     store = _store(args)
     q = _question(store, args.id)
     data = _q_row(q)
+    if q["mode"] == "research":
+        _show_report(args, store, q)
+        return 0
     lines = [f"#{q['id']} {q['title']}", f"Topic: {q['topic_name']} | stage: {q['stage']}"]
     if q["title"] != q["text"]:
         lines.append(f"First asked as: {q['text']}")
@@ -123,8 +153,7 @@ def cmd_today(args: argparse.Namespace) -> int:
     today = _today().isoformat()
     counts = store.card_counts(today)
     ex = store.planned_exercises(today)
-    checks = [c for q in store.questions() for c in (q.get("answer_review") or {}).get("predictions") or []]
-    cal = study.calibration(checks)
+    cal = study.calibration(study.all_checks(store))
     data = {"today": today, "cards": counts, "reviewed_today": store.reviewed_on(today),
             "exercises": [{k: e[k] for k in ("id", "title", "status", "planned_for", "minutes", "question_id")} for e in ex],
             "calibration": cal}
@@ -200,6 +229,41 @@ def cmd_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_research(args: argparse.Namespace) -> int:
+    """Write a report (or update one). Progress goes to stderr, so --json stays clean; Ctrl+C stops it."""
+    store = _store(args)
+    if args.update is not None:
+        q = _question(store, args.update)
+        if q["mode"] != "research" or not q["report"]:
+            raise CliError(f"#{args.update} isn't a finished report")
+    else:
+        text = (args.question or "").strip()
+        if not 3 <= len(text) <= 500:
+            raise CliError("give a question of 3-500 characters, or --update ID")
+        if len(args.topic.strip()) > 80:
+            raise CliError("a topic name is 1-80 characters")
+        q = store.add_question(store.report_topic(args.topic)["id"], text, mode="research")
+    stop = threading.Event()
+
+    def on_interrupt(*_: Any) -> None:
+        print("Stopping…", file=sys.stderr, flush=True)
+        stop.set()
+
+    old = signal.signal(signal.SIGINT, on_interrupt)
+    try:
+        res = report.write(store, q["id"], _complete(), _fetcher(), this_year=_today().year, update=args.update is not None,
+                           anyway=args.anyway, note=lambda m: print(m, file=sys.stderr, flush=True), cancelled=stop.is_set)
+    except JobError as e:
+        kept = "Your report is as it was." if args.update is not None else f"Question #{q['id']} is saved: open it in Scholar to try again."
+        raise CliError(f"{e} {kept}") from e
+    finally:
+        signal.signal(signal.SIGINT, old)
+    if not res["rewritten"]:
+        print(f"Nothing new since {q['report']['checked_at'][:10]}.", file=sys.stderr, flush=True)
+    _show_report(args, store, _question(store, q["id"]), new=res["new"], rewritten=res["rewritten"])
+    return 0
+
+
 def skill_text() -> str:
     root = settings.REPO_ROOT.as_posix()
     cmd = f"uv run -q --project {root} scholar"
@@ -257,6 +321,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--goal", help="what a good answer would let you do")
     p.add_argument("--level", choices=LEVELS, default="new", help="for a new topic")
     p.set_defaults(fn=cmd_ask)
+    p = sub.add_parser("research", parents=[common], help="write a balanced, cited report (no study steps)")
+    p.add_argument("question", nargs="?", help="a question or a subject")
+    p.add_argument("--topic", default="", help="topic to file it under (default: Research)")
+    p.add_argument("--update", type=lambda s: int(s.lstrip("#")), metavar="ID", help="run report ID again and list what's new")
+    p.add_argument("--anyway", action="store_true", help="search even if research papers don't seem to cover the subject")
+    p.set_defaults(fn=cmd_research)
     p = sub.add_parser("install-skill", parents=[common], help="install the Claude Code skill (~/.claude/skills/scholar)")
     p.add_argument("--dest", help="folder to write SKILL.md into")
     p.add_argument("--print", action="store_true", help="print it instead")

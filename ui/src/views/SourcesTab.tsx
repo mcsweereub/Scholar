@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import { useApi } from "../api";
-import { Cites, CitedText, citesPerYear, ExtLink, Flags, SourcePanel, TIER_HINT, TIER_LABEL, TierBadge } from "../sources";
+import { Cites, CitedText, citesPerYear, ExtLink, Flags, SourcePanel, TierBadge } from "../sources";
 import type { Source, Synthesis } from "../types";
 import { ErrorNote, JobPanel, timeAgo } from "../ui";
 import type { QCtx } from "./QuestionView";
+import { SearchDetails } from "./SearchDetails";
 
 const CONSENSUS: Record<Synthesis["consensus"], { label: string; hint: string }> = {
   strong: { label: "Strong agreement", hint: "Good-quality sources broadly agree." },
@@ -14,8 +15,6 @@ const CONSENSUS: Record<Synthesis["consensus"], { label: string; hint: string }>
 };
 
 const ROLE: Record<string, string> = { start_here: "Start here", core: "Core", opposing: "The other side", practical: "Practical", background: "Background" };
-const ANGLE: Record<string, string> = { core: "Plain", technical: "Technical", contrasting: "Looking for the other side", review: "Reviews" };
-const PROVIDERS: Record<string, string> = { openalex: "OpenAlex", europepmc: "Europe PMC", semanticscholar: "Semantic Scholar", arxiv: "arXiv", web: "Web (Tavily)", crossref: "Crossref (retractions)", wikipedia: "Wikipedia" };
 
 export function SourcesTab({ ctx }: { ctx: QCtx }) {
   const api = useApi();
@@ -237,54 +236,7 @@ export function SourcesTab({ ctx }: { ctx: QCtx }) {
                     {rep.total_found} found, {rep.shortlisted} read · {timeAgo(rep.searched_at)}
                   </span>
                 </summary>
-                <h4>Searches</h4>
-                <ul className="sch-plain-list sch-small">
-                  {rep.queries.map((x, i) => (
-                    <li key={i}>
-                      <span className={`sch-badge sch-angle-${x.angle}`}>{ANGLE[x.angle] ?? x.angle}</span> {x.text}
-                    </li>
-                  ))}
-                </ul>
-                <h4>Databases</h4>
-                <table className="sch-table">
-                  <tbody>
-                    {Object.entries(rep.providers).map(([k, p]) => (
-                      <tr key={k}>
-                        <td>{PROVIDERS[k] ?? k}</td>
-                        <td>
-                          {p.status === "ok" ? (k === "crossref" ? `${p.found} checked` : `${p.found} results`) : p.status}
-                          {p.note && <span className="sch-muted"> · {p.note}</span>}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {rep.excluded.length > 0 && (
-                  <>
-                    <h4>Left out</h4>
-                    <ul className="sch-plain-list sch-small">
-                      {rep.excluded.map((e, i) => (
-                        <li key={i}>
-                          <span className="sch-badge sch-flag sch-flag-danger">{e.reason}</span> <s>{e.title}</s>
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
-                {!!syn.dropped_citations && (
-                  <p className="sch-small sch-mt">
-                    {syn.dropped_citations} citation{syn.dropped_citations === 1 ? "" : "s"} from Claude didn't match a source found and {syn.dropped_citations === 1 ? "was" : "were"} removed.
-                  </p>
-                )}
-                <h4>Evidence types</h4>
-                <ul className="sch-plain-list sch-small">
-                  {(["synthesis", "guideline", "trial", "observational", "review", "preprint"] as const).map((t) => (
-                    <li key={t}>
-                      <strong>{TIER_LABEL[t]}:</strong> <span className="sch-muted">{TIER_HINT[t]}</span>
-                    </li>
-                  ))}
-                  <li className="sch-muted">* = design classified by Claude from the abstract, because the record didn't say.</li>
-                </ul>
+                <SearchDetails rep={rep} dropped={syn.dropped_citations} />
               </details>
               <div className="sch-row sch-mt">
                 <button className="sch-small" disabled={running} onClick={() => search()}>
@@ -301,7 +253,7 @@ export function SourcesTab({ ctx }: { ctx: QCtx }) {
   );
 }
 
-export function SourceRow({ s, thisYear, onOpen }: { s: Source; thisYear: number; onOpen: (s: Source) => void }) {
+export function SourceRow({ s, thisYear, onOpen, funding }: { s: Source; thisYear: number; onOpen: (s: Source) => void; funding?: boolean }) {
   return (
     <li className="sch-src">
       <button className="sch-link-plain sch-src-main" onClick={() => onOpen(s)}>
@@ -319,6 +271,7 @@ export function SourceRow({ s, thisYear, onOpen }: { s: Source; thisYear: number
         <Flags s={s} />
         {s.appraisal?.who && <span className="sch-muted sch-small">{s.appraisal.who}</span>}
       </div>
+      {funding && <div className="sch-muted sch-small">Funding: {s.funders.length ? s.funders.slice(0, 4).join(", ") + (s.funders.length > 4 ? ` and ${s.funders.length - 4} more` : "") : "not listed"}</div>}
     </li>
   );
 }

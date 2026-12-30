@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -126,9 +127,37 @@ def report_hub_usage(data: dict, model: str, feature: str) -> None:
         pass
 
 
+class Cancelled(Exception):
+    pass
+
+
+def _cancellable_run(cancelled: Callable[[], bool]):
+    """subprocess.run, except that it ends the process within a second of `cancelled()` turning true."""
+    def run(args, *, input, capture_output, timeout, **kw):  # noqa: A002 - subprocess.run's own names
+        deadline = time.monotonic() + timeout
+        proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+        pending = input
+        while True:
+            try:
+                out, err = proc.communicate(pending, timeout=0.4)
+                return subprocess.CompletedProcess(args, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                pending = None  # already handed over: communicate() carries on from where it was
+                stop = cancelled()
+                if stop or time.monotonic() > deadline:
+                    proc.kill()
+                    if stop:
+                        raise Cancelled from None
+                    raise
+    return run
+
+
 def complete(system: str, user: str, schema: type[BaseModel], *, model: str, feature: str = "scholar",
-             cli: str | None = None, run=subprocess.run) -> Result:
-    """One structured call: Result.value is an instance of `schema`, or None with Result.error."""
+             cli: str | None = None, run=subprocess.run, cancelled: Callable[[], bool] | None = None) -> Result:
+    """One structured call: Result.value is an instance of `schema`, or None with Result.error.
+    `cancelled` is polled while Claude works; when it turns true the call is stopped."""
+    if cancelled and run is subprocess.run:
+        run = _cancellable_run(cancelled)
     cli = cli or find_cli()
     if not cli:
         return Result(None, model, "Claude Code isn't installed (or set CLAUDE_CLI to the path of claude.exe).")
@@ -143,6 +172,8 @@ def complete(system: str, user: str, schema: type[BaseModel], *, model: str, fea
     try:
         proc = run(args, input=user, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
                    cwd=str(_sandbox()), env=env, creationflags=flags)
+    except Cancelled:
+        return Result(None, model, "Stopped.", time.monotonic() - started)
     except subprocess.TimeoutExpired:
         return Result(None, model, f"Claude Code didn't answer within {timeout / 60:.0f} minutes.", time.monotonic() - started)
     except OSError as e:
