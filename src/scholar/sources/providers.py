@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from typing import Any
 from urllib.parse import quote
 
-from .model import Candidate, clean_text, norm_doi
+from .model import Candidate, author_key, clean_text, norm_doi
 from .net import Fetcher
 
 OPENALEX = "https://api.openalex.org/works"
@@ -29,9 +29,9 @@ CROSSREF = "https://api.crossref.org/works/"
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 WIKI_SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 
-OPENALEX_SELECT = ("id,doi,display_name,publication_year,type,primary_location,open_access,best_oa_location,"
+OPENALEX_SELECT = ("id,doi,display_name,publication_year,publication_date,type,primary_location,open_access,best_oa_location,"
                    "cited_by_count,is_retracted,abstract_inverted_index,authorships,funders,citation_normalized_percentile")
-S2_FIELDS = "title,abstract,year,venue,citationCount,influentialCitationCount,publicationTypes,externalIds,openAccessPdf,tldr,journal"
+S2_FIELDS = "title,authors,abstract,year,publicationDate,venue,citationCount,influentialCitationCount,publicationTypes,externalIds,openAccessPdf,tldr,journal"
 S2_TYPES = {"MetaAnalysis": "meta-analysis", "Review": "review", "ClinicalTrial": "clinical trial", "CaseReport": "case report",
             "Editorial": "editorial", "LettersAndComments": "letter", "Study": "study", "JournalArticle": "journal article"}
 
@@ -39,6 +39,17 @@ S2_TYPES = {"MetaAnalysis": "meta-analysis", "Review": "review", "ClinicalTrial"
 def _authors(names: list[str]) -> str:
     names = [n.strip() for n in names if n and n.strip()]
     return ", ".join(names[:3]) + (", et al." if len(names) > 3 else "")
+
+
+def _author_keys(names: list[str], surname_first: bool = False) -> list[str]:
+    """Keys for spotting the same team: the first and last 20 authors are plenty, even for a consortium paper."""
+    keys = [k for k in (author_key(n, surname_first) for n in names) if k]
+    return keys if len(keys) <= 40 else keys[:20] + keys[-20:]
+
+
+def _date(value: Any) -> str:
+    s = str(value or "")[:10]
+    return s if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s) else ""
 
 
 def _key(doi: str, fallback: str) -> str:
@@ -74,12 +85,15 @@ def openalex_work(w: dict[str, Any]) -> Candidate:
     stype = (src.get("type") or "").lower()
     wtype = (w.get("type") or "").lower()
     pct = (w.get("citation_normalized_percentile") or {}).get("value")
+    names = [(a.get("author") or {}).get("display_name") or "" for a in w.get("authorships") or []]
     return Candidate(
         key=_key(doi, f"openalex:{str(w.get('id', '')).rsplit('/', 1)[-1]}"),
         title=clean_text(w.get("display_name") or "", 400),
         doi=doi,
         year=w.get("publication_year"),
-        authors=_authors([(a.get("author") or {}).get("display_name", "") for a in w.get("authorships") or []]),
+        authors=_authors(names),
+        author_keys=_author_keys(names),
+        published=_date(w.get("publication_date")),
         venue=src.get("display_name") or "",
         venue_type="preprint-server" if wtype == "preprint" else {"journal": "journal", "repository": "repository",
                                                                    "conference": "conference"}.get(stype, stype),
@@ -120,6 +134,8 @@ def europepmc_record(r: dict[str, Any]) -> Candidate:
         doi=doi,
         year=int(year) if str(year or "").isdigit() else None,
         authors=_authors(authors),
+        author_keys=_author_keys(authors, surname_first=True),
+        published=_date(r.get("firstPublicationDate")),
         venue=((r.get("journalInfo") or {}).get("journal") or {}).get("title") or ("Preprint" if src == "PPR" else ""),
         venue_type="preprint-server" if src == "PPR" else "journal",
         pub_types=list((r.get("pubTypeList") or {}).get("pubType") or []) + (["preprint"] if src == "PPR" else []),
@@ -142,11 +158,15 @@ def s2_paper(p: dict[str, Any]) -> Candidate:
     doi = norm_doi((p.get("externalIds") or {}).get("DOI"))
     venue = (p.get("journal") or {}).get("name") or p.get("venue") or ""
     preprint = "arxiv" in venue.lower() or "rxiv" in venue.lower()
+    names = [a.get("name") or "" for a in p.get("authors") or []]
     return Candidate(
         key=_key(doi, f"s2:{p.get('paperId', '')}"),
         title=clean_text(p.get("title") or "", 400),
         doi=doi,
         year=p.get("year"),
+        authors=_authors(names),
+        author_keys=_author_keys(names),
+        published=_date(p.get("publicationDate")),
         venue=venue,
         venue_type="preprint-server" if preprint else ("journal" if venue else ""),
         pub_types=[S2_TYPES.get(t, t.lower()) for t in p.get("publicationTypes") or []] + (["preprint"] if preprint else []),
@@ -187,12 +207,15 @@ def arxiv_feed(xml: str) -> list[Candidate]:
         pdf = next((ln.get("href", "") for ln in e.findall("a:link", _ATOM) if ln.get("title") == "pdf"), "")
         doi = norm_doi(e.findtext("arxiv:doi", "", _ATOM))
         published = e.findtext("a:published", "", _ATOM) or ""
+        names = [a.findtext("a:name", "", _ATOM) for a in e.findall("a:author", _ATOM)]
         out.append(Candidate(
             key=_key(doi, f"arxiv:{aid.rsplit('/abs/', 1)[-1]}"),
             title=clean_text(e.findtext("a:title", "", _ATOM), 400),
             doi=doi,
             year=int(published[:4]) if published[:4].isdigit() else None,
-            authors=_authors([a.findtext("a:name", "", _ATOM) for a in e.findall("a:author", _ATOM)]),
+            authors=_authors(names),
+            author_keys=_author_keys(names),
+            published=_date(published),
             venue="arXiv",
             venue_type="preprint-server",
             pub_types=["preprint"],

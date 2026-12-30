@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -64,6 +65,8 @@ class Candidate:
     providers: list[str] = field(default_factory=list)
     queries: list[int] = field(default_factory=list)  # indexes of the searches that found it
     relevance: float = 0.0           # sum over searches of 1 / (1 + rank)
+    published: str = ""              # YYYY-MM-DD, when the provider gives a full date
+    author_keys: list[str] = field(default_factory=list)  # author_key() of each author, for spotting the same team
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -77,6 +80,33 @@ def norm_doi(doi: str | None) -> str:
 
 def norm_title(t: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+
+
+def author_key(name: str, surname_first: bool = False) -> str:
+    """"Jane Q. Smith" -> "smith|jane"; "Smith JQ" (surname_first) and "J. Smith" -> "smith|j." (initial only)."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name or "") if not unicodedata.combining(c))
+    parts = re.findall(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", plain)
+    if len(parts) < 2:
+        return ""
+    surname, given = (parts[-2], parts[-1][0]) if surname_first else (parts[-1], parts[0])
+    return f"{surname.lower()}|{given.lower()}" + ("." if len(given) == 1 else "")
+
+
+def same_author(a: str, b: str) -> bool:
+    """The same surname and first name; an initial matches any first name that starts with it."""
+    if not a or not b:
+        return False
+    (sa, ga), (sb, gb) = a.split("|"), b.split("|")
+    return sa == sb and (ga == gb or ((ga.endswith(".") or gb.endswith(".")) and ga[0] == gb[0]))
+
+
+def same_team(a: list[str], b: list[str]) -> bool:
+    """Two papers from the same people: two shared authors, the same first or last author, or any shared author
+    when one of them has at most two. One shared name in two long lists isn't enough (common surnames)."""
+    if not a or not b:
+        return False
+    shared = sum(1 for x in a if any(same_author(x, y) for y in b))
+    return shared >= 2 or (shared == 1 and (min(len(a), len(b)) <= 2 or same_author(a[0], b[0]) or same_author(a[-1], b[-1])))
 
 
 def clean_text(s: str | None, limit: int = 6000) -> str:
@@ -135,7 +165,7 @@ def flags(c: Candidate, tier: str, this_year: int) -> list[dict[str, str]]:
 
 def merge(into: Candidate, other: Candidate) -> Candidate:
     """Fill gaps in `into` from `other` (the same work found by another provider or search)."""
-    for f in ("doi", "authors", "venue", "venue_type", "url", "oa_url", "tldr"):
+    for f in ("doi", "authors", "venue", "venue_type", "url", "oa_url", "tldr", "published", "author_keys"):
         if not getattr(into, f) and getattr(other, f):
             setattr(into, f, getattr(other, f))
     if len(other.abstract) > len(into.abstract):

@@ -7,6 +7,7 @@ of a cache key or a log line.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -45,9 +46,21 @@ class Fetcher:
         self.client = client or httpx.Client(timeout=httpx.Timeout(20.0, connect=10.0), follow_redirects=True,
                                              headers={"User-Agent": USER_AGENT})
         self.cache_seconds = cache_days * 86400
+        self.read_cache = True
         self._locks: dict[str, threading.Lock] = {}
         self._last: dict[str, float] = {}
         self._guard = threading.Lock()
+
+    def fresh(self) -> Fetcher:
+        """The same client and pacing, but asking the services again instead of reading the cache (still writes it)."""
+        f = copy.copy(self)
+        f.read_cache = False
+        return f
+
+    def _cached(self, path: Path | None) -> str | None:
+        if self.read_cache and path and path.is_file() and time.time() - path.stat().st_mtime < self.cache_seconds:
+            return path.read_text(encoding="utf-8")
+        return None
 
     def _cache_path(self, url: str) -> Path | None:
         if not self.cache_dir:
@@ -70,8 +83,7 @@ class Fetcher:
         params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
         url = base + ("?" + urlencode(params) if params else "")
         path = self._cache_path(url)
-        if path and path.is_file() and time.time() - path.stat().st_mtime < self.cache_seconds:
-            raw = path.read_text(encoding="utf-8")
+        if (raw := self._cached(path)) is not None:
             return json.loads(raw) if kind == "json" else raw
         if pace:
             self.pace(httpx.URL(base).host, pace)
@@ -106,8 +118,8 @@ class Fetcher:
         """POST JSON, parsed JSON back, cached for a week by URL and body. Secrets go in `headers`
         (never in the body), so they're never part of the cache key."""
         path = self._cache_path(url + "#" + json.dumps(body, sort_keys=True))
-        if path and path.is_file() and time.time() - path.stat().st_mtime < self.cache_seconds:
-            return json.loads(path.read_text(encoding="utf-8"))
+        if (raw := self._cached(path)) is not None:
+            return json.loads(raw)
         try:
             r = self.client.post(url, json=body, headers={"User-Agent": USER_AGENT, **(headers or {})})
         except httpx.HTTPError as e:

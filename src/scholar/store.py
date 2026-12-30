@@ -8,6 +8,9 @@
   `predictions` are what you kept from it. Predictions are locked (`predicted_at`) before any
   sources are read, so they can't be quietly revised later. `parent_id` makes follow-up
   questions a tree.
+- mode: "study" (the stages above) or "research" (a report: no stages, `report` holds what report.py adds to
+  the shared research/synthesis columns). "Study this" makes a study question from a report: from_report links
+  back, and answer_seen_at says its predictions were made after reading the answer.
 - sources / question_sources: what the searches found, and the S1..Sn labels Claude saw per question.
 - exercises: the Do stage. Practical things to try, each with steps and a check (how you'll know you
   were right), based on the question's sources (labels, already checked). Your log of what you did
@@ -33,6 +36,8 @@ from typing import Any
 
 # The order of study. Stage 1 of the build uses frame, predict and research (= ready for sources).
 STAGES = ("frame", "predict", "research", "do", "recall", "teach", "answered")
+MODES = ("study", "research")
+DEFAULT_REPORT_TOPIC = "Research"  # where a report goes when you don't name a topic
 LEVELS = ("new", "some", "solid")
 EXERCISE_KINDS = ("experiment", "build", "observe", "apply", "explain", "claim_check", "problem")
 EXERCISE_STATUSES = ("suggested", "doing", "done", "skipped")
@@ -71,6 +76,10 @@ CREATE TABLE IF NOT EXISTS questions (
   answer_review TEXT NOT NULL DEFAULT '',    -- JSON: prompts.AnswerReview + calibration: your answer vs your predictions
   answer TEXT NOT NULL DEFAULT '',
   answered_at TEXT,
+  mode TEXT NOT NULL DEFAULT 'study',        -- MODES
+  report TEXT NOT NULL DEFAULT '',           -- JSON: a research report (report.py); '' = none yet
+  from_report INTEGER REFERENCES questions(id) ON DELETE SET NULL,  -- the report this study question came from
+  answer_seen_at TEXT,                       -- set when you'd read the report before predicting
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -213,6 +222,10 @@ MIGRATIONS = [
     ("questions", "synthesis", "TEXT NOT NULL DEFAULT ''"),
     ("questions", "answer_review", "TEXT NOT NULL DEFAULT ''"),
     ("topics", "plan", "TEXT NOT NULL DEFAULT ''"),
+    ("questions", "mode", "TEXT NOT NULL DEFAULT 'study'"),
+    ("questions", "report", "TEXT NOT NULL DEFAULT ''"),
+    ("questions", "from_report", "INTEGER REFERENCES questions(id) ON DELETE SET NULL"),
+    ("questions", "answer_seen_at", "TEXT"),
 ]
 SOURCE_JSON = ("pub_types", "updates", "flags", "funders", "providers")
 
@@ -220,7 +233,8 @@ EXERCISE_JSON = {"steps": [], "materials": [], "sources": [], "feedback": None}
 EXERCISE_COLS = ("position", "origin", "kind", "title", "why", "steps", "materials", "minutes", "difficulty", "check_text",
                  "solution", "sources", "status", "planned_for", "did", "result", "logged_at", "feedback")
 
-JSON_COLS = {"frame": None, "sub_questions": [], "predictions": [], "research": None, "synthesis": None, "answer_review": None}
+JSON_COLS = {"frame": None, "sub_questions": [], "predictions": [], "research": None, "synthesis": None, "answer_review": None,
+             "report": None}
 
 
 def now() -> str:
@@ -343,6 +357,11 @@ class Store:
                          "VALUES (?, ?, ?, ?, ?, ?)", (name.strip(), description, prior_knowledge, level, t, t))
         return self.topic(tid) or {}
 
+    def report_topic(self, name: str) -> dict[str, Any]:
+        """The named topic, created if it's new; without a name, the shared one for reports."""
+        name = name.strip() or DEFAULT_REPORT_TOPIC
+        return self.topic_by_name(name) or self.add_topic(name)
+
     def update_topic(self, topic_id: int, values: dict[str, Any]) -> dict[str, Any] | None:
         values = {k: v for k, v in values.items() if k in ("name", "description", "prior_knowledge", "level", "plan")}
         if "plan" in values:
@@ -364,17 +383,38 @@ class Store:
                                   " WHERE q.id = ?", (qid,)))
 
     def add_question(self, topic_id: int, text: str, *, why: str = "", known: str = "", goal: str = "",
-                     parent_id: int | None = None) -> dict[str, Any]:
+                     parent_id: int | None = None, mode: str = "study") -> dict[str, Any]:
+        if mode not in MODES:
+            raise ValueError(f"unknown mode {mode!r}")
         t = now()
-        qid = self.write("INSERT INTO questions(topic_id, parent_id, text, why, known, goal, created_at, updated_at) "
-                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (topic_id, parent_id, text.strip(), why, known, goal, t, t))
+        qid = self.write("INSERT INTO questions(topic_id, parent_id, text, why, known, goal, mode, created_at, updated_at) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (topic_id, parent_id, text.strip(), why, known, goal, mode, t, t))
         self._update("topics", topic_id, {})
         return self.question(qid) or {}
+
+    def study_from_report(self, qid: int) -> dict[str, Any]:
+        """The study question made from a report, created the first time. It gets its own copy of the evidence
+        (same S-numbers), so updating the report later can't renumber what you're studying."""
+        with self.lock:
+            old = self.one("SELECT id FROM questions WHERE from_report = ? ORDER BY id LIMIT 1", (qid,))
+            if old:
+                return self.question(old["id"]) or {}
+            src = self.question(qid)
+            if not src:
+                raise ValueError(f"no question {qid}")
+            new = self.add_question(src["topic_id"], src["text"], why=src["why"], known=src["known"], goal=src["goal"])
+            self.db.execute("INSERT INTO question_sources(question_id, source_id, label, rank, queries, appraisal)"
+                            " SELECT ?, source_id, label, rank, queries, appraisal FROM question_sources WHERE question_id = ?",
+                            (new["id"], qid))
+            self._update("questions", new["id"], {"from_report": qid, "answer_seen_at": now()})
+            return self.update_question(new["id"], {"title": src["title"], "research": src["research"],
+                                                    "synthesis": src["synthesis"]}) or {}
 
     def update_question(self, qid: int, values: dict[str, Any]) -> dict[str, Any] | None:
         allowed = {"title", "stage", "why", "known", "goal", "frame", "sub_questions", "predictions", "overall_guess",
                    "overall_confidence", "predicted_at", "answer", "answered_at", "topic_id", "text", "research", "synthesis",
-               "answer_review"}
+               "answer_review", "report"}
         out: dict[str, Any] = {}
         for k, v in values.items():
             if k not in allowed:
