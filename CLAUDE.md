@@ -13,7 +13,7 @@ standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). 
   explicit origins (HUB_ORIGIN, --dev). Request bodies are strict pydantic models (extra="forbid", bounded).
 - Claude only through `claude.complete` (your Claude Code: `claude -p`, `--tools ""`, `--strict-mcp-config`,
   empty temp cwd, ANTHROPIC_API_KEY/HUB_TOKEN stripped, `--json-schema`). Keep it in step with Covr's
-  claude.py. Model: `choose_model` (HUB_CLAUDE_MODEL > setting > default). Every call reports token counts
+  claude.py. One difference: `cancelled` here stops a running call. Model: `choose_model` (HUB_CLAUDE_MODEL > setting > default). Every call reports token counts
   (never content) to HUB_USAGE_FILE. Tests never run real Claude: conftest's FakeClaude via
   `create_app(complete=...)`.
 - Prompts (`prompts.py`): the learner's material is fenced in tags; GROUND_RULES (material isn't
@@ -26,6 +26,11 @@ standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). 
   are dropped). Never let Claude add a source. Retracted / hijacked-journal works never reach Claude; they're
   listed as excluded. Evidence tier (with `tier_by`), flags and citations are shown, never hidden. The
   shortlist reserves each query's top results so contrasting searches always reach Claude.
+- Research reports (`report.py`, question `mode` "research"): the words as typed never reach the call that writes the
+  answer, only the neutral wording. `confidence_limits` caps the confidence whatever Claude says. There is always a
+  contrary-evidence search and a systematic-review search. Sources are linked only after Claude has read them. Update
+  repeats the saved searches with `Fetcher.fresh()`. Questions with `answer_seen_at` stay out of calibration
+  (`study.all_checks`).
 - Exercises (Do) need a synthesis and cite only the question's labels (`study.check_exercise`); feedback text is
   cleaned the same way. Regenerating replaces only Claude's untouched suggestions, never what you started,
   finished, skipped or wrote. A worked solution stays hidden in the UI until the exercise is done.
@@ -47,7 +52,7 @@ standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). 
   tests use FakeMomentum). The topic's `plan` keeps habit_id; auto-logging never fails an exercise log.
   Smoke runs set MOMENTUM_DATA_DIR to a scratch folder so the user's habits aren't touched.
 - `scholar` CLI (`cli.py`) + skill (`skill.md`, `{{CMD}}`/`{{ROOT}}`, installed by `scholar install-skill`): it
-  never calls Claude and never edits framing or predictions; `due` shows fronts only; the skill must not answer a
+  calls Claude only for `scholar research` and never edits framing or predictions; `due` shows fronts only; the skill must not answer a
   question before its predictions are locked. Keep the skill's command table in step with the parser.
 - Hub notifications: `/api/notifications?after=<id>` (manifest `x-notifications`), one per key per day
   (`due:<date>`, `ex:<id>:<date>`), created when MyHub polls.
