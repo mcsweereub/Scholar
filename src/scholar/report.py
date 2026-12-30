@@ -406,7 +406,7 @@ def to_text(q: dict[str, Any], sources: list[dict[str, Any]]) -> str:
             *(f"- [{x}] {by[x]['title']} ({by[x]['year'] or 'no year'})" for x in ch["sources"] if x in by),
             f"Last time: {LEVEL_LABEL[ch['before']['confidence']].lower()}. {ch['before']['answer']}"])
     lowered = [f"Claude said {r['claimed']}; Scholar lowered it."] if r["claimed"] != r["confidence"] else []
-    section("Short answer", [r["answer"], "", " ".join([LEVEL_LABEL[r["confidence"]] + ".", r["reason"], *lowered]).strip(),
+    section("Short answer", [r["answer"], "", " ".join([LEVEL_LABEL[r["confidence"]] + "." if r["searched"] else "Not searched.", r["reason"], *lowered]).strip(),
                              *(f"- {x['text']}" for x in r["limits"])])
     if r["coverage"] != "covered" and r["coverage_note"]:
         out.append(r["coverage_note"])

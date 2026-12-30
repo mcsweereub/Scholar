@@ -34,6 +34,7 @@ export interface QuestionDetail {
   question: Question;
   topic: Topic;
   parent: Question | null;
+  study_id: number | null; // on a report: the study question made from it
   children: Question[];
   sources: Source[];
   exercises: Exercise[];
@@ -95,6 +96,9 @@ export function createApi(base: string, token?: string) {
     lockPredictions: (id: number) => call<{ question: Question }>("POST", `/api/questions/${id}/predictions/lock`),
 
     research: (id: number, skip_prediction = false) => call<JobRes>("POST", `/api/questions/${id}/research`, { skip_prediction }),
+    addReport: (r: { text: string; topic_id?: number; topic_name?: string }) => call<{ question: Question; job: Job }>("POST", "/api/reports", r),
+    runReport: (id: number, body: { update?: boolean; anyway?: boolean }) => call<JobRes>("POST", `/api/questions/${id}/report`, body),
+    studyReport: (id: number) => call<{ question: Question }>("POST", `/api/questions/${id}/study`),
     generateExercises: (id: number, body: { wishes?: string; kinds?: ExerciseKind[]; count?: number; replace?: boolean }) =>
       call<JobRes>("POST", `/api/questions/${id}/exercises/generate`, body),
     addExercise: (id: number, e: NewExercise) => call<{ exercise: Exercise }>("POST", `/api/questions/${id}/exercises`, e),

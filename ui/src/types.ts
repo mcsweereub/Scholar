@@ -73,6 +73,11 @@ export interface Question {
   research: Research | null;
   synthesis: Synthesis | null;
   answer_review: AnswerReview | null;
+  mode: "study" | "research";
+  report: Report | null;
+  /** The report this study question came from, and when its answer had already been read. */
+  from_report: number | null;
+  answer_seen_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -196,7 +201,7 @@ export interface ProviderReport {
 }
 
 export interface Research {
-  queries: { text: string; angle: "core" | "technical" | "contrasting" | "review" }[];
+  queries: { text: string; angle: "core" | "technical" | "contrasting" | "review"; found?: number; ran?: boolean }[];
   domains: string[];
   providers: Record<string, ProviderReport>;
   excluded: { title: string; doi: string; reason: string }[];
@@ -205,6 +210,39 @@ export interface Research {
   shortlisted: number;
   checked_updates: number;
   searched_at: string;
+}
+
+export type ConfidenceLevel = "none" | "low" | "medium" | "high";
+
+/** What a research report adds to `synthesis` (findings, disagreements, gaps) and `research` (the search). */
+export interface Report {
+  question: string; // the neutral wording that was researched
+  asked: string;
+  leading: boolean;
+  leading_why: string;
+  coverage: "covered" | "partly" | "not_covered";
+  coverage_note: string;
+  searched: boolean;
+  answer: string;
+  confidence: ConfidenceLevel;
+  claimed: ConfidenceLevel; // what Claude said, before the caps
+  reason: string;
+  limits: { code: string; max: ConfidenceLevel; text: string }[];
+  would_change: string[];
+  basis: string[];
+  lines: { sources: string[]; why: string }[]; // papers that count as one
+  used: string[];
+  newest: { label: string; date: string } | null;
+  changes: {
+    at: string;
+    since: string;
+    sources: string[];
+    alerts: { title: string; reason: string }[];
+    also_found: number;
+    before: { answer: string; confidence: ConfidenceLevel };
+  } | null;
+  at: string;
+  checked_at: string;
 }
 
 export type ExerciseKind = "experiment" | "build" | "observe" | "apply" | "explain" | "claim_check" | "problem";

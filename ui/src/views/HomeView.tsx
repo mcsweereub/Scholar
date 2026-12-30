@@ -24,11 +24,12 @@ export function HomeView({ shell }: { shell: Shell }) {
     api.today().then(setToday, () => undefined);
   }, [api, shell.version]);
 
-  const going = questions.filter((q) => q.stage !== "answered");
+  const going = questions.filter((q) => q.mode === "study" && q.stage !== "answered");
+  const reports = questions.filter((q) => q.mode === "research");
 
   return (
     <>
-      <PageHead title="What do you want to understand?" sub="Pick something you're genuinely curious about. Scholar helps you study it properly: credible sources, things to do, and practice remembering it." />
+      <PageHead title="What do you want to understand?" sub="Pick something you're genuinely curious about. Scholar helps you study it properly: credible sources, things to do, and practice remembering it. Or just ask for a report." />
       {today && (today.cards.due > 0 || today.exercises.length > 0 || today.reviewed_today > 0) && (
         <section className="sch-card sch-today">
           <h2>Today</h2>
@@ -94,6 +95,25 @@ export function HomeView({ shell }: { shell: Shell }) {
                         </span>
                       </span>
                       <StageBadge stage={q.stage} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {reports.length > 0 && (
+            <section className="sch-card">
+              <h2>Your reports</h2>
+              <ul className="sch-q-list">
+                {reports.slice(0, 5).map((q) => (
+                  <li key={q.id}>
+                    <button className="sch-link-plain sch-q-item" onClick={() => shell.go("question", q.id)}>
+                      <span className="sch-grow">
+                        <strong>{q.title}</strong>
+                        <span className="sch-muted sch-small">
+                          {q.topic_name} · {q.report ? timeAgo(q.report.checked_at) : "not written yet"}
+                        </span>
+                      </span>
                     </button>
                   </li>
                 ))}

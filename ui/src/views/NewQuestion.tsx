@@ -11,10 +11,11 @@ const EXAMPLES = [
   "What makes an index make a SQL query faster?",
 ];
 
-/** Asking a question: the question, its topic, and three short reflections that make it yours.
- *  Creating it starts Claude's framing straight away. */
+/** Asking a question, one of two ways. Study: the question, its topic, and three short reflections that make it
+ *  yours; creating it starts Claude's framing. Research: just the question; creating it starts the report. */
 export function NewQuestion({ shell, topicId, parentId, compact }: { shell: Shell; topicId?: number; parentId?: number; compact?: boolean }) {
   const api = useApi();
+  const [mode, setMode] = useState<"study" | "research">("study");
   const [text, setText] = useState("");
   const [topic, setTopic] = useState("");
   const [level, setLevel] = useState<Level>("new");
@@ -25,12 +26,19 @@ export function NewQuestion({ shell, topicId, parentId, compact }: { shell: Shel
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const existing = shell.topics.find((t) => t.name.toLowerCase() === topic.trim().toLowerCase());
-  const ready = text.trim().length >= 3 && (topicId != null || topic.trim().length > 0);
+  const research = mode === "research";
+  const ready = text.trim().length >= 3 && (research || topicId != null || topic.trim().length > 0);
 
   async function start() {
     setBusy(true);
     setError(null);
     try {
+      if (research) {
+        const r = await api.addReport({ text: text.trim(), ...(topicId != null ? { topic_id: topicId } : { topic_name: topic.trim() }) });
+        shell.changed();
+        shell.go("question", r.question.id);
+        return;
+      }
       const r = await api.addQuestion({
         ...(topicId != null ? { topic_id: topicId } : { topic_name: topic.trim(), level }),
         text: text.trim(),
@@ -51,22 +59,35 @@ export function NewQuestion({ shell, topicId, parentId, compact }: { shell: Shel
   return (
     <div className="sch-ask">
       <ErrorNote error={error} onClose={() => setError(null)} />
+      {!parentId && (
+        <div className="sch-modes">
+          <div className="sch-seg" role="group" aria-label="What to do with it">
+            <button className={research ? "" : "on"} aria-pressed={!research} onClick={() => setMode("study")}>
+              Study
+            </button>
+            <button className={research ? "on" : ""} aria-pressed={research} onClick={() => setMode("research")}>
+              Research
+            </button>
+          </div>
+          <span className="sch-muted sch-small">{research ? "Get a balanced, cited report. No other steps." : "Predict, read, practise and remember it."}</span>
+        </div>
+      )}
       <label>
-        {parentId ? "Your follow-up question" : "Your question"}
+        {parentId ? "Your follow-up question" : research ? "Your question or subject" : "Your question"}
         <AutoText className="sch-ask-q" minRows={2} value={text} maxLength={500} placeholder={EXAMPLES[Math.floor(Date.now() / 86_400_000) % EXAMPLES.length]} onChange={(e) => setText(e.target.value)} />
       </label>
       {topicId == null && (
         <div className="sch-row">
           <label className="sch-grow">
-            Topic
-            <input list="sch-topic-names" value={topic} maxLength={80} placeholder="e.g. Sleep, Hydroponics, SQL" onChange={(e) => setTopic(e.target.value)} />
+            {research ? "Topic (optional)" : "Topic"}
+            <input list="sch-topic-names" value={topic} maxLength={80} placeholder={research ? "Filed under Research if you leave it blank" : "e.g. Sleep, Hydroponics, SQL"} onChange={(e) => setTopic(e.target.value)} />
             <datalist id="sch-topic-names">
               {shell.topics.map((t) => (
                 <option key={t.id} value={t.name} />
               ))}
             </datalist>
           </label>
-          {!existing && topic.trim() && (
+          {!research && !existing && topic.trim() && (
             <label>
               How well do you know it?
               <select value={level} onChange={(e) => setLevel(e.target.value as Level)}>
@@ -78,7 +99,7 @@ export function NewQuestion({ shell, topicId, parentId, compact }: { shell: Shel
           )}
         </div>
       )}
-      {compact && !open ? (
+      {research ? null : compact && !open ? (
         <button className="sch-link sch-small" onClick={() => setOpen(true)}>
           + Make it yours (why it matters, what you know)
         </button>
@@ -101,9 +122,9 @@ export function NewQuestion({ shell, topicId, parentId, compact }: { shell: Shel
       )}
       <div className="sch-row">
         <button className="sch-primary" disabled={!ready || busy} onClick={start}>
-          {busy ? "Starting…" : "Start studying"}
+          {busy ? "Starting…" : research ? "Write the report" : "Start studying"}
         </button>
-        <span className="sch-muted sch-small">Claude sharpens the question first. It won't give you the answer yet.</span>
+        <span className="sch-muted sch-small">{research ? "One to three minutes. If your wording leans one way, it's put neutrally first." : "Claude sharpens the question first. It won't give you the answer yet."}</span>
       </div>
     </div>
   );

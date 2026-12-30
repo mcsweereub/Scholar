@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApi } from "./api";
-import type { Job, Stage } from "./types";
+import type { Job, Question, Stage } from "./types";
 
 export function PageHead({ title, sub, children }: { title: ReactNode; sub?: ReactNode; children?: ReactNode }) {
   return (
@@ -60,15 +60,22 @@ export function StageBadge({ stage }: { stage: Stage }) {
   return <span className={`sch-badge sch-stage-${stage}`}>{s?.label ?? stage}</span>;
 }
 
-/** Follows one job until it ends: its latest message and its error. */
-export function JobPanel({ job, onEnd }: { job: Job; onEnd?: (j: Job) => void }) {
+/** A question's place in a list: its study stage, or that it's a report. */
+export function QuestionBadge({ q }: { q: Pick<Question, "mode" | "stage"> }) {
+  return q.mode === "research" ? <span className="sch-badge sch-badge-report">Report</span> : <StageBadge stage={q.stage} />;
+}
+
+/** Follows one job until it ends: its latest message (or every step so far) and its error. */
+export function JobPanel({ job, onEnd, stoppable, steps }: { job: Job; onEnd?: (j: Job) => void; stoppable?: boolean; steps?: boolean }) {
   const api = useApi();
+  const [stopping, setStopping] = useState(false);
   const [j, setJ] = useState<Job>(job);
   const ended = useRef(false);
   useEffect(() => {
     setJ(job);
     ended.current = false;
   }, [job]);
+  useEffect(() => setStopping(false), [job.id]);
   useEffect(() => {
     if (j.state !== "queued" && j.state !== "running") return;
     const t = window.setInterval(() => {
@@ -92,11 +99,33 @@ export function JobPanel({ job, onEnd }: { job: Job; onEnd?: (j: Job) => void })
       <div className="sch-row sch-job-head">
         {running && <Spinner />}
         <strong>{j.label}</strong>
-        <span className="sch-muted">{j.state === "queued" ? "waiting…" : running ? "working…" : j.state}</span>
+        <span className="sch-muted">{j.state === "queued" ? "waiting…" : running ? (stopping ? "stopping…" : "working…") : j.state === "cancelled" ? "stopped" : j.state}</span>
+        {running && stoppable && (
+          <button
+            className="sch-small sch-push"
+            disabled={stopping}
+            onClick={() => {
+              setStopping(true);
+              api.cancelJob(j.id).catch(() => setStopping(false));
+            }}
+          >
+            Stop
+          </button>
+        )}
       </div>
-      {j.messages.length > 0 && running && <div className="sch-job-msg">{j.messages[j.messages.length - 1]}</div>}
-      {j.error && <div className="sch-error-text">{j.error}</div>}
-      {running && <div className="sch-muted sch-small">Claude usually takes 20 seconds to a minute. You can keep working meanwhile.</div>}
+      {steps && running && (
+        <ol className="sch-plain-list sch-steps">
+          {j.messages.map((m, i) => (
+            <li key={i} className={i < j.messages.length - 1 ? "sch-muted" : ""}>
+              {i < j.messages.length - 1 ? "✓ " : ""}
+              {m}
+            </li>
+          ))}
+        </ol>
+      )}
+      {!steps && j.messages.length > 0 && running && <div className="sch-job-msg">{j.messages[j.messages.length - 1]}</div>}
+      {j.error && j.state !== "cancelled" && <div className="sch-error-text">{j.error}</div>}
+      {running && <div className="sch-muted sch-small">{steps ? "Usually one to three minutes." : "Claude usually takes 20 seconds to a minute."} You can keep working meanwhile.</div>}
     </div>
   );
 }

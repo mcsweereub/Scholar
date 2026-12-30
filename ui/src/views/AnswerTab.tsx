@@ -96,7 +96,7 @@ export function AnswerTab({ ctx }: { ctx: QCtx }) {
               </div>
             </section>
           ) : (
-            <Reveal rv={rv} answer={q.answer} sources={byLabel} onOpen={setOpen} onEdit={() => setEditing(true)} running={running} />
+            <Reveal rv={rv} seen={!!q.answer_seen_at} answer={q.answer} sources={byLabel} onOpen={setOpen} onEdit={() => setEditing(true)} running={running} />
           )}
           {!rv && (
             <section className="sch-card">
@@ -105,7 +105,7 @@ export function AnswerTab({ ctx }: { ctx: QCtx }) {
                 <p className="sch-muted sch-small">You searched without predicting, so there's nothing to compare. Next time, a rough guess first makes the answer stick.</p>
               ) : (
                 <>
-                  <p className="sch-muted sch-small">Locked {timeAgo(q.predicted_at)}, before you read anything. They can't change now.</p>
+                  <p className="sch-muted sch-small">Locked {timeAgo(q.predicted_at)}, {q.answer_seen_at ? "after you'd read the report, so they don't count towards your calibration" : "before you read anything"}. They can't change now.</p>
                   <ul className="sch-plain-list">
                     {guesses.map((p, i) => (
                       <li key={i} className="sch-small">
@@ -137,7 +137,7 @@ export function AnswerTab({ ctx }: { ctx: QCtx }) {
   );
 }
 
-function Reveal({ rv, answer, sources, onOpen, onEdit, running }: { rv: AnswerReview; answer: string; sources: Map<string, Source>; onOpen: (s: Source) => void; onEdit: () => void; running: boolean }) {
+function Reveal({ rv, seen, answer, sources, onOpen, onEdit, running }: { rv: AnswerReview; seen: boolean; answer: string; sources: Map<string, Source>; onOpen: (s: Source) => void; onEdit: () => void; running: boolean }) {
   return (
     <>
       {rv.biggest_shift && (
@@ -151,6 +151,7 @@ function Reveal({ rv, answer, sources, onOpen, onEdit, running }: { rv: AnswerRe
       {rv.predictions.length > 0 && (
         <section className="sch-card">
           <h2>Your predictions vs the evidence</h2>
+          {seen && <p className="sch-muted sch-small">You'd read the report before you wrote these, so they don't count towards your calibration.</p>}
           {rv.calibration && <p className="sch-calibration">{calibrationText(rv.calibration)}</p>}
           <ul className="sch-reveal">
             {rv.predictions.map((p) => (
