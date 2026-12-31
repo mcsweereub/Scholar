@@ -11,8 +11,10 @@ import copy
 import hashlib
 import json
 import re
+import socket
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -30,6 +32,10 @@ class FetchError(Exception):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status
+
+
+def public_addresses(host: str) -> list[str]:
+    return [str(x[4][0]) for x in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)]
 
 
 def _redact(url: str) -> str:
@@ -50,6 +56,10 @@ class Fetcher:
         self._locks: dict[str, threading.Lock] = {}
         self._last: dict[str, float] = {}
         self._guard = threading.Lock()
+        # For downloading papers (polite.py): each host's robots.txt, the hosts that refused, and the address lookup.
+        self.robots: dict[str, Any] = {}
+        self.refused: dict[str, float] = {}
+        self.resolve: Callable[[str], list[str]] = public_addresses
 
     def fresh(self) -> Fetcher:
         """The same client and pacing, but asking the services again instead of reading the cache (still writes it)."""
@@ -67,14 +77,16 @@ class Fetcher:
             return None
         return self.cache_dir / (hashlib.sha256(_redact(url).encode()).hexdigest()[:32] + ".cache")
 
-    def pace(self, host: str, seconds: float) -> None:
+    def pace(self, host: str, seconds: float, cancelled: Callable[[], bool] = lambda: False) -> None:
         """At most one request per `seconds` to `host` (arXiv asks for 3 s; Semantic Scholar 1 s)."""
         with self._guard:
             lock = self._locks.setdefault(host, threading.Lock())
         with lock:
-            wait = self._last.get(host, 0) + seconds - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
+            until = self._last.get(host, 0) + seconds
+            while (wait := until - time.monotonic()) > 0:
+                if cancelled():
+                    return
+                time.sleep(min(wait, 0.5))
             self._last[host] = time.monotonic()
 
     def get(self, base: str, params: dict[str, Any] | None = None, *, headers: dict[str, str] | None = None,
@@ -110,6 +122,19 @@ class Fetcher:
         if path:
             try:
                 path.write_text(text, encoding="utf-8")
+            except OSError:
+                pass
+        return value
+
+    def keep(self, name: str, make: Callable[[], dict[str, Any] | None]) -> dict[str, Any] | None:
+        """A result of `make` cached for a week under `name`; None isn't kept, so it's tried again next time."""
+        path = self._cache_path(name)
+        if (raw := self._cached(path)) is not None:
+            return json.loads(raw)
+        value = make()
+        if path and value is not None:
+            try:
+                path.write_text(json.dumps(value), encoding="utf-8")
             except OSError:
                 pass
         return value

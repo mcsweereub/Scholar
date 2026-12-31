@@ -67,6 +67,12 @@ class Candidate:
     relevance: float = 0.0           # sum over searches of 1 / (1 + rank)
     published: str = ""              # YYYY-MM-DD, when the provider gives a full date
     author_keys: list[str] = field(default_factory=list)  # author_key() of each author, for spotting the same team
+    # Where a free, official copy might be (fulltext.py), and what the work cites (overlap.py):
+    pmcid: str = ""                  # in Europe PMC's open-access set
+    arxiv_id: str = ""
+    copies: list[dict[str, str]] = field(default_factory=list)  # OpenAlex: {url, version, host}, best first
+    openalex: str = ""               # W...
+    refs: list[str] = field(default_factory=list)  # OpenAlex ids of the works it cites
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -165,7 +171,8 @@ def flags(c: Candidate, tier: str, this_year: int) -> list[dict[str, str]]:
 
 def merge(into: Candidate, other: Candidate) -> Candidate:
     """Fill gaps in `into` from `other` (the same work found by another provider or search)."""
-    for f in ("doi", "authors", "venue", "venue_type", "url", "oa_url", "tldr", "published", "author_keys"):
+    for f in ("doi", "authors", "venue", "venue_type", "url", "oa_url", "tldr", "published", "author_keys", "pmcid",
+              "arxiv_id", "copies", "openalex", "refs"):
         if not getattr(into, f) and getattr(other, f):
             setattr(into, f, getattr(other, f))
     if len(other.abstract) > len(into.abstract):

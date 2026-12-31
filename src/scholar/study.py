@@ -129,11 +129,16 @@ class Gathered:
 
 def gather(store: Store, queries: list[prompts.SearchQuery], domains: list[str], orientation: str, fetcher: Fetcher,
            settings: dict[str, Any], *, this_year: int, note: Callable[[str], None],
-           cancelled: Callable[[], bool]) -> Gathered:
+           cancelled: Callable[[], bool], shortlist: int = search.SHORTLIST, after: Gathered | None = None,
+           seeds: list[tuple[str, list[model.Candidate]]] | None = None) -> Gathered:
     """Run the searches, check for retractions and store the shortlist. Shared by the study path and research
     reports. Nothing is linked to the question yet: that waits until Claude has read the sources, so a stopped or
-    failed run leaves the question's earlier sources and their S-numbers alone."""
-    outcome = search.run(fetcher, search.Plan([x.text for x in queries], list(domains), orientation),
+    failed run leaves the question's earlier sources and their S-numbers alone.
+    `after`: an earlier round, whose sources aren't repeated and whose S-numbers these carry on from. `seeds`: works found
+    by following a review."""
+    first = len(after.sent) if after else 0
+    outcome = search.run(fetcher, search.Plan([x.text for x in queries], list(domains), orientation, seeds or []),
+                         shortlist=shortlist, already=after.outcome.shortlist if after else None,
                          keys={"openalex": settings.get("openalex_key", ""), "s2": settings.get("s2_key", ""),
                                "tavily": settings.get("tavily_key", "") if settings.get("web_sources") else ""},
                          this_year=this_year, note=note, cancelled=cancelled)
@@ -141,7 +146,7 @@ def gather(store: Store, queries: list[prompts.SearchQuery], domains: list[str],
         raise JobError("Stopped.")
     sent: list[tuple[str, dict[str, Any]]] = []
     links = []
-    for i, c in enumerate(outcome.shortlist):
+    for i, c in enumerate(outcome.shortlist, start=first):
         tier = model.tier_of(c)
         values = {**c.to_dict(), "tier": tier, "flags": model.flags(c, tier, this_year)}
         sid = store.upsert_source(values)

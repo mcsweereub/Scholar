@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS question_sources (
   rank INTEGER NOT NULL DEFAULT 0,
   queries TEXT NOT NULL DEFAULT '[]',        -- JSON: which searches found it
   appraisal TEXT NOT NULL DEFAULT '',        -- JSON: prompts.Appraisal (design, who, relevance, caveat)
+  reading TEXT NOT NULL DEFAULT '',          -- JSON: how much of it a report read (report.py): {level, via, url, version, note}
   PRIMARY KEY (question_id, source_id)
 );
 CREATE INDEX IF NOT EXISTS qs_source ON question_sources(source_id);
@@ -226,6 +227,7 @@ MIGRATIONS = [
     ("questions", "report", "TEXT NOT NULL DEFAULT ''"),
     ("questions", "from_report", "INTEGER REFERENCES questions(id) ON DELETE SET NULL"),
     ("questions", "answer_seen_at", "TEXT"),
+    ("question_sources", "reading", "TEXT NOT NULL DEFAULT ''"),
 ]
 SOURCE_JSON = ("pub_types", "updates", "flags", "funders", "providers")
 
@@ -404,8 +406,8 @@ class Store:
             if not src:
                 raise ValueError(f"no question {qid}")
             new = self.add_question(src["topic_id"], src["text"], why=src["why"], known=src["known"], goal=src["goal"])
-            self.db.execute("INSERT INTO question_sources(question_id, source_id, label, rank, queries, appraisal)"
-                            " SELECT ?, source_id, label, rank, queries, appraisal FROM question_sources WHERE question_id = ?",
+            self.db.execute("INSERT INTO question_sources(question_id, source_id, label, rank, queries, appraisal, reading)"
+                            " SELECT ?, source_id, label, rank, queries, appraisal, reading FROM question_sources WHERE question_id = ?",
                             (new["id"], qid))
             self._update("questions", new["id"], {"from_report": qid, "answer_seen_at": now()})
             return self.update_question(new["id"], {"title": src["title"], "research": src["research"],
@@ -439,12 +441,7 @@ class Store:
                     row[col] = json.loads(row[col] or "[]")
                 except json.JSONDecodeError:
                     row[col] = []
-        if "appraisal" in row:
-            try:
-                row["appraisal"] = json.loads(row["appraisal"]) if row["appraisal"] else None
-            except json.JSONDecodeError:
-                row["appraisal"] = None
-        return row
+        return _decode(row, {c: None for c in ("appraisal", "reading") if c in row})
 
     def upsert_source(self, values: dict[str, Any]) -> int:
         """Insert or refresh a source by key; returns its id. A tier Claude classified is kept unless the
@@ -472,12 +469,13 @@ class Store:
         self.write("UPDATE sources SET tier = ?, tier_by = 'claude' WHERE id = ? AND tier = 'unknown'", (tier, source_id))
 
     def link_sources(self, qid: int, links: list[dict[str, Any]]) -> None:
-        """Replace the question's sources: [{source_id, label, rank, queries}]."""
+        """Replace the question's sources: [{source_id, label, rank, queries, reading}]."""
         with self.lock:
             self.db.execute("DELETE FROM question_sources WHERE question_id = ?", (qid,))
             self.db.executemany(
-                "INSERT INTO question_sources(question_id, source_id, label, rank, queries) VALUES (?, ?, ?, ?, ?)",
-                [(qid, x["source_id"], x["label"], x["rank"], json.dumps(x.get("queries") or [])) for x in links])
+                "INSERT INTO question_sources(question_id, source_id, label, rank, queries, reading) VALUES (?, ?, ?, ?, ?, ?)",
+                [(qid, x["source_id"], x["label"], x["rank"], json.dumps(x.get("queries") or []),
+                  json.dumps(x["reading"]) if x.get("reading") else "") for x in links])
             self.db.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
             self.db.commit()
 
@@ -486,7 +484,7 @@ class Store:
                    (json.dumps(appraisal), qid, source_id))
 
     def question_sources(self, qid: int) -> list[dict[str, Any]]:
-        rows = self.all("SELECT s.*, qs.label, qs.rank, qs.queries, qs.appraisal FROM question_sources qs"
+        rows = self.all("SELECT s.*, qs.label, qs.rank, qs.queries, qs.appraisal, qs.reading FROM question_sources qs"
                         " JOIN sources s ON s.id = qs.source_id WHERE qs.question_id = ? ORDER BY qs.rank", (qid,))
         return [self._source(r) for r in rows]  # type: ignore[misc]
 
