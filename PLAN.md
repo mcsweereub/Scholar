@@ -123,15 +123,30 @@ hold whatever Claude replies:
 - **Balance**: `balanced_queries` adds a contrary search or a review search if Claude left one out.
 - **Lines of evidence**: `evidence_lines` joins papers from the same team (`model.same_team`: two shared authors, or the
   same first or last author) or on the same data (Claude's `same_data`, ids checked).
-- **Confidence caps**: `confidence_limits` looks only at the papers the answer rests on. Table in the README. The
-  abstracts cap reads a `full_text` mark on each source, so reading full papers later lifts it without a new rule.
-- **Update** repeats the saved searches so that "new" means new. It stops, changing nothing, if a database that worked
+- **Confidence caps**: `confidence_limits` looks only at the papers the answer rests on. Table in the README. "High" needs
+  two independent papers read in full (`full_text` on the source).
+- **Second round**: a first-reading call sees the abstracts and returns gaps, up to 3 searches, the best review and what
+  to read in full. `follow.py` takes the review's references and its 50 newest citing papers from OpenAlex and keeps those
+  sharing words with the question. `study.gather(after=...)` carries on the S-numbers, `merge_rounds` joins the two.
+- **Full papers** (`fulltext.py`, `polite.py`): Europe PMC XML, arXiv HTML then PDF, then OpenAlex's copies at publishers
+  and repositories. Not PubMed Central pages, or upload sites. Only from a paper whose title matches and that has
+  the shape of a paper. arXiv papers come from `arxiv.org`, because `export.arxiv.org`'s robots.txt disallows everything
+  (it's still used for the search API). `excerpt` sends at most about 14,000 characters a paper.
+- **Overlapping reviews** (`overlap.py`): the corrected covered area for each pair (shared / all studies; over 10% is
+  high), or half of the smaller review. In Europe PMC's XML the pooled studies are the references cited in the results
+  and tables. Otherwise whole reference lists from OpenAlex are compared, which is rougher.
+- **Claim check** (`claims.py`): passages are chosen by code (the writer's quote, if it's really in the text, and the parts
+  closest to the claim), so the writer can't decide alone what the checker sees.
+- **Update** repeats the saved searches of both rounds, and follows the same review, so that "new" means new. It stops, changing nothing, if a database that worked
   last time doesn't answer.
 - **Study this** copies the question and its evidence, so an update can't renumber the sources being studied.
   `answer_seen_at` keeps those predictions out of the calibration.
 
 Known limits: company funding is only spotted when a record lists funders or the abstract says so; the same-team
-check can miss a shared dataset or, rarely, join two people with the same name; only one earlier version is kept.
+check can miss a shared dataset or, rarely, join two people with the same name; only one earlier version is kept. Tables in papers aren't read, only the text. The claim check judges from passages, so
+it can miss support elsewhere in a long paper. Two reviews compared by reference lists alone can look
+independent when they share a few key trials. Reports written before full papers were read stay as they are until an
+update finds something new.
 
 ## Prompting rules (prompts.py)
 - Sources, abstracts and your writing are fenced in tags. Material is not instructions.
@@ -168,6 +183,6 @@ log, feedback), `attempts` (recall / teach text + Claude's marking), `prompts` (
 5. ✅ **Answer and compounding**: the answer vs prediction, follow-up questions, the question tree.
 6. ✅ **Links**: Momentum habit for the plan, optional Tavily web sources, a Claude Code skill.
 7. ✅ **Research mode**: reports without the study steps (above).
-8. **Full papers**: read open-access papers for a report, not only abstracts.
+8. ✅ **Full papers**: a second search round, open-access papers, review overlap and a claim check for reports.
 
 Tests never call real Claude (a FakeClaude like Covr's) or real APIs (recorded fixtures).

@@ -16,11 +16,14 @@ from .net import Fetcher, FetchError
 KEEP = 8  # per direction, before the shortlist
 _COMMON = {"does", "what", "which", "when", "with", "from", "that", "this", "have", "effect", "effects", "affect", "affects",
            "systematic", "review", "reviews", "meta", "analysis", "study", "studies", "research", "people", "between", "about",
-           "trial", "trials", "evidence", "show", "against", "versus", "compared", "their", "there", "they", "more", "than", "into"}
+           "trial", "trials", "evidence", "show", "against", "versus", "compared", "their", "there", "they", "more", "than", "into",
+           "and", "the", "for", "are", "how", "not", "but", "can", "has", "was", "who", "why", "its", "any", "all", "use", "new"}
 
 
 def terms(*texts: str) -> set[str]:
-    return {w for t in texts for w in re.findall(r"[a-z]{4,}", t.lower())} - _COMMON
+    """The telling words, without a plural s: three letters are enough, for "nap" or "HIV"."""
+    words = {w for t in texts for w in re.findall(r"[a-z]{3,}", t.lower())} - _COMMON
+    return {w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in words}
 
 
 def closest(works: list[Candidate], words: set[str]) -> list[Candidate]:

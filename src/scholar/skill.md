@@ -21,7 +21,7 @@ Run it as:
 | Command | What it does |
 |---|---|
 | `ask TOPIC "QUESTION" [--why ..] [--known ..] [--goal ..] [--level new\|some\|solid]` | add a question (and the topic if it's new) |
-| `research "QUESTION" [--topic T] [--anyway]` | write a report. Takes one to three minutes and uses the user's Claude plan; `--anyway` searches even if papers don't seem to cover the subject |
+| `research "QUESTION" [--topic T] [--anyway]` | write a report. Takes several minutes and uses the user's Claude plan (about four calls; the report ends with the tokens used); `--anyway` searches even if papers don't seem to cover the subject |
 | `research --update ID` | run a report again and list what's new since last time |
 | `topics` / `questions [--topic T]` | list them, with ids and stages |
 | `show ID` | a report in full, or one question: stage, locked guesses, the evidence summary once found, the answer review |
@@ -41,8 +41,8 @@ Add `--json` when you need to read the result yourself.
 - `research` gives the answer away, so use it only when they want an answer or a report. If they want to learn or
   study something, use `ask`. If it's unclear, ask which. Never run `research` on a question they're studying
   whose predictions aren't locked.
-- When you pass on a report, keep its confidence, its reasons and the opposing case with the answer, and say it's
-  based on abstracts. Don't round "low" up.
+- When you pass on a report, keep its confidence, its reasons and the opposing case with the answer, and say how
+  many of its sources were read in full and that the rest were abstracts. Don't round "low" up.
 - Pass on only what they told you in `--why`, `--known` and `--goal`, in their words. Don't invent a reason.
 - Framing, predictions, source searches, exercises and the answer reveal happen in the app. You can't change a
   question's framing or predictions from here, and you don't add sources: Scholar only uses sources it found.

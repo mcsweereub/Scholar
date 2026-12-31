@@ -125,7 +125,7 @@ export function JobPanel({ job, onEnd, stoppable, steps }: { job: Job; onEnd?: (
       )}
       {!steps && j.messages.length > 0 && running && <div className="sch-job-msg">{j.messages[j.messages.length - 1]}</div>}
       {j.error && j.state !== "cancelled" && <div className="sch-error-text">{j.error}</div>}
-      {running && <div className="sch-muted sch-small">{steps ? "Usually one to three minutes." : "Claude usually takes 20 seconds to a minute."} You can keep working meanwhile.</div>}
+      {running && <div className="sch-muted sch-small">{steps ? "Usually several minutes: papers are fetched slowly, as their sites ask." : "Claude usually takes 20 seconds to a minute."} You can keep working meanwhile.</div>}
     </div>
   );
 }

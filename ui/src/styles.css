@@ -515,6 +515,8 @@
 .sch-bars > i:nth-child(1) { height: 8px; }
 .sch-bars > i:nth-child(2) { height: 11px; }
 .sch-bars > i.on { background: var(--tone); }
+.sch-read-full { --tone: var(--sch-positive); }
+.sch-check-list > li { margin-bottom: 12px; }
 .sch-changes { background: var(--sch-subtle); box-shadow: none; }
 .sch-badge-report { --tone: var(--sch-accent); }
 .sch-modes { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

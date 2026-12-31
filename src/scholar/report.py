@@ -203,8 +203,8 @@ def confidence_limits(basis: list[str], sources: dict[str, dict[str, Any]], line
     elif not (full := [x for x in usable if sources[x].get("full_text")]):
         limit("abstracts", "medium", "Only abstracts were read, not the full papers.")
     elif len(under) > 1 and sum(1 for g in under if set(g["sources"]) & set(full)) < 2:
-        limit("one_full_text", "medium", f"Only {_cite(full)} could be read in full. The independent evidence beside it was read "
-                                         "as abstracts.")
+        limit("one_full_text", "medium", f"Only {_cite(full)} could be read in full. What stands beside it was read only as "
+                                         "abstracts.")
     if consensus == "mixed":
         limit("mixed", "medium", "Good sources disagree.")
     elif consensus == "weak":
@@ -592,7 +592,7 @@ def basis_text(sources: list[dict[str, Any]], used: list[str]) -> str:
     full = sum(s["reading"]["level"] == "full" for s in seen)
     if not full:
         return "Based on abstracts, not full papers."
-    return f"Read in full: {full} of the {len(seen)} sources used. The rest: abstracts only."
+    return f"Read in full: {full} of the {len(seen)} sources used." + (" The rest: abstracts at most." if full < len(seen) else "")
 
 
 def usage_text(u: dict[str, Any]) -> str:

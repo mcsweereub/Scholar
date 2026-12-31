@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -135,7 +136,12 @@ def sample_report(**over) -> prompts.Report:
                            "company_funded": False} for x in ("S1", "S2", "S3")]
     return prompts.Report(**{**base, "short_answer": "Short naps help alertness a little [S1, S2, S99].", "answer_sources": ["S1", "S2"],
                              "confidence": "high", "confidence_reason": "Two trials agree.",
-                             "would_change": ["A large trial finding no difference."], "same_data": [], **over})
+                             "would_change": ["A large trial finding no difference."], "same_data": [], "quotes": [], **over})
+
+
+def sample_first_reading(**over) -> prompts.FirstReading:
+    return prompts.FirstReading(**{"gaps": ["Nothing on people over 65."], "best_review": "", "read_in_full": [], "searches": [
+        prompts.SearchQuery(text="napping older adults cognition", angle="technical")], **over})
 
 
 class FakeClaude:
@@ -146,6 +152,19 @@ class FakeClaude:
         self.fail: str | None = None
         self.report_plan = sample_report_plan()
         self.report = sample_report()
+        self.first_reading = sample_first_reading()
+        self.verdicts: dict[str, dict[str, Any]] = {}  # claim id -> what to answer instead of "supported by every source shown"
+        self.skips: set[str] = set()                   # claim ids the check leaves out
+        self.usage = {"input_tokens": 100, "cache_read_input_tokens": 20, "cache_creation_input_tokens": 3, "output_tokens": 10}
+
+    def _check(self, user: str) -> prompts.ClaimChecks:
+        out = []
+        for block in re.split(r"\n\n(?=\[)", user):
+            m = re.search(r"^\[([AFDO][\d.]+)\]", block, re.M)
+            if m and m.group(1) not in self.skips:
+                out.append({"id": m.group(1), "why": "The passage says so.", "verdict": "supported",
+                            "supported_by": re.findall(r"^  From (S\d+):", block, re.M), **self.verdicts.get(m.group(1), {})})
+        return prompts.ClaimChecks(claims=out)
 
     def __call__(self, system, user, schema, *, model, feature="scholar", cancelled=None):
         self.calls.append({"system": system, "user": user, "schema": schema, "model": model, "feature": feature})
@@ -156,9 +175,13 @@ class FakeClaude:
         if schema is prompts.ResearchPlan:
             return Result(sample_plan(), model, None, 1.0)
         if schema is prompts.ReportPlan:
-            return Result(self.report_plan, model, None, 1.0)
+            return Result(self.report_plan, model, None, 1.0, self.usage)
+        if schema is prompts.FirstReading:
+            return Result(self.first_reading, model, None, 1.0, self.usage)
+        if schema is prompts.ClaimChecks:
+            return Result(self._check(user), model, None, 1.0, self.usage)
         if schema is prompts.Report:
-            return Result(self.report, model, None, 1.0)
+            return Result(self.report, model, None, 1.0, self.usage)
         if schema is prompts.Synthesis:
             return Result(sample_synthesis(), model, None, 1.0)
         if schema is prompts.ExerciseSet:
@@ -201,19 +224,37 @@ class FakeWeb:
     def __init__(self):
         self.requests: list[httpx.Request] = []
         self.fail: dict[str, int] = {}  # host -> status to return instead
+        self.robots: dict[str, str] = {}  # host -> robots.txt (404 without one)
+        self.pages: dict[str, tuple[int, str, bytes]] = {}  # url -> (status, content type, body): papers
+        self.cited: list[dict[str, Any]] = []   # OpenAlex records the followed review cites
+        self.citing: list[dict[str, Any]] = []  # and those that cite it
         oa = json.loads((FIXTURES / "openalex_search.json").read_text(encoding="utf-8"))
         # Make one result retracted per OpenAlex, and one retracted per Crossref only.
         oa["results"][4]["is_retracted"] = True
         oa["results"][3]["doi"] = "https://doi.org/" + RETRACTED_DOI
         self.openalex = oa
         self.fetcher = Fetcher(None, httpx.Client(transport=httpx.MockTransport(self.handle)))
-        self.fetcher.pace = lambda _host, _seconds: None  # nobody real to be polite to
+        self.fetcher.pace = lambda *_: None  # nobody real to be polite to
+        self.fetcher.resolve = lambda _host: ["93.184.215.14"]
 
     def handle(self, req: httpx.Request) -> httpx.Response:
         self.requests.append(req)
         host, path = req.url.host, req.url.path
         if host in self.fail:
             return httpx.Response(self.fail[host], text="no")
+        if path == "/robots.txt":
+            return httpx.Response(200, text=self.robots[host]) if host in self.robots else httpx.Response(404)
+        if str(req.url) in self.pages:
+            status, content_type, body = self.pages[str(req.url)]
+            return httpx.Response(status, headers={"content-type": content_type}, content=body)
+        if path.endswith("/fullTextXML"):
+            return httpx.Response(404)
+        if host == "api.openalex.org" and path != "/works":
+            work = next((w for w in [*self.openalex["results"], *self.cited, *self.citing]
+                         if path.endswith(w["id"].rsplit("/", 1)[-1]) or w["doi"].split("doi.org/")[1] in path), None)
+            return httpx.Response(200, json=work) if work else httpx.Response(404)
+        if host == "api.openalex.org" and "filter" in req.url.params:
+            return httpx.Response(200, json={"results": self.citing if req.url.params["filter"].startswith("cites:") else self.cited})
         if host == "api.openalex.org":
             return httpx.Response(200, json=self.openalex)
         if host == "www.ebi.ac.uk":

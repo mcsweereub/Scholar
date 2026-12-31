@@ -9,11 +9,27 @@ There are two ways in. **Study** is the path below. **Research** skips it: ask, 
 
 ## Research: just the answer
 
-Choose **Research** where you ask a question (or run `scholar research "QUESTION"`). One to three minutes later you have
+Choose **Research** where you ask a question (or run `scholar research "QUESTION"`). Several minutes later you have
 a report, always in this order: the short answer with how far to trust it and why; what the evidence shows, strongest
 first; where studies disagree and the strongest case against; what isn't known; what would change the answer; the
 sources (evidence type, year, funding, warnings); and how it was searched, including what failed and what was left out.
-You can **Stop** it at any point. Reports are based on abstracts, not full papers, and say so.
+You can **Stop** it at any point.
+
+After the first searches it goes further than the study path:
+
+- **A second look.** Claude reads the abstracts, names what's missing and asks for up to 3 more searches. Scholar also
+  follows the best review through OpenAlex: the papers it cites and the newest ones that cite it. One extra round, then
+  it stops.
+- **Full papers.** Up to 8 of the most important papers are read in full where there's a free, official copy: Europe
+  PMC, arXiv, or the publisher's or a repository's own copy listed by OpenAlex. Claude gets the methods, results,
+  limitations, funding and conflicts of interest. Scholar obeys each site's robots.txt, including the waits it asks for
+  (this is most of the waiting), and if a site refuses, it leaves that paper at the abstract. Each source shows whether
+  the full text or only the abstract was read.
+- **A claim check.** A separate Claude call sees only each claim and the passages it cites. Claims that don't hold up are
+  removed and overstated ones reworded; "What the check changed" lists them. It covers the short answer, the findings and
+  both sides of any disagreement, not the smaller notes (limits, gaps, the reason for the confidence).
+
+The end of a report shows how many Claude calls and tokens it used. Four calls is usual.
 
 It uses the same searches, retraction checks and citation checks as studying. On top of those, code (not Claude) makes
 sure that:
@@ -28,9 +44,14 @@ sure that:
   |---|---|
   | nothing usable (web pages, tangential or doubted papers) | no good evidence |
   | one study, only preprints, only company-funded work, only opinion or case reports, only titles | low |
-  | one review, sources that conflict, or abstracts only (so every report, for now) | medium |
+  | one review, or several that pool the same studies or can't be compared | medium |
+  | sources that conflict | medium |
+  | abstracts only, or fewer than two independent papers read in full | medium |
 
 - **One team counts once.** Papers sharing authors, or the same data, are one line of evidence.
+- **Overlapping reviews count once.** Reviews of one question often pool the same trials. Scholar compares the studies in
+  their results and tables (or, without the full text, their reference lists). Reviews that share many count as one, and
+  a finding that rests on one review, or on reviews that couldn't be compared, is "moderate" at most.
 - **It says when research can't answer.** For prices, products, news or law it says so and points elsewhere, instead of
   stretching weak papers. You can still tell it to search.
 
@@ -116,11 +137,15 @@ src/scholar/
                   recall/teach attempts, cards + reviews, notifications, settings
   srs.py          spaced repetition: the FSRS-4.5 memory model with its default weights, in whole days
   prompts.py      what Claude is asked (frame, plan, synthesise, exercises, feedback, recall, teach, check, answer),
-                  the answer schemas, the ground rules
+                  the report's calls, the answer schemas, the ground rules
   sources/        net.py (HTTP + week-long cache), providers.py (OpenAlex, Europe PMC, Semantic Scholar,
-                  arXiv, Crossref, Wikipedia), model.py (evidence tiers, flags, dedupe), search.py (run a plan)
+                  arXiv, Crossref, Wikipedia), model.py (evidence tiers, flags, dedupe), search.py (run a plan),
+                  follow.py (a review's references and citing papers), polite.py (robots.txt, refusals, limits),
+                  fulltext.py (find, read and cut down full papers), pdftext.py (PDF text, in its own process)
   study.py        gathers the material, calls Claude, stores the result
-  report.py       research reports: neutral wording, balanced searches, confidence caps, update, plain-text version
+  report.py       research reports: neutral wording, balanced searches, both rounds, confidence caps, update, plain text
+  claims.py       a report's claim check: finds the claims and their passages, acts on the verdicts
+  overlap.py      how far two reviews pool the same studies
   claude.py       runs your Claude Code headless: `claude -p`, no tools, --json-schema, usage to MyHub
   jobs.py         background jobs in two lanes (think, research)
   api/app.py      FastAPI; api/serve.py = `scholar-api --port N` (what the hub starts)
