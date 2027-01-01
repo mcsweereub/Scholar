@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useApi } from "../api";
-import { Cites, CitedText, citesPerYear, ExtLink, Flags, SourcePanel, TierBadge } from "../sources";
+import { Cites, CitedText, citesPerYear, ExtLink, Flags, ReadingBadge, SourcePanel, TierBadge } from "../sources";
 import type { Source, Synthesis } from "../types";
 import { ErrorNote, JobPanel, timeAgo } from "../ui";
 import type { QCtx } from "./QuestionView";
@@ -268,6 +268,7 @@ export function SourceRow({ s, thisYear, onOpen, funding }: { s: Source; thisYea
       </button>
       <div className="sch-badges">
         <TierBadge s={s} />
+        <ReadingBadge s={s} />
         <Flags s={s} />
         {s.appraisal?.who && <span className="sch-muted sch-small">{s.appraisal.who}</span>}
       </div>

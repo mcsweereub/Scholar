@@ -124,7 +124,7 @@ export function NewQuestion({ shell, topicId, parentId, compact }: { shell: Shel
         <button className="sch-primary" disabled={!ready || busy} onClick={start}>
           {busy ? "Starting…" : research ? "Write the report" : "Start studying"}
         </button>
-        <span className="sch-muted sch-small">{research ? "One to three minutes. If your wording leans one way, it's put neutrally first." : "Claude sharpens the question first. It won't give you the answer yet."}</span>
+        <span className="sch-muted sch-small">{research ? "Takes several minutes, and carries on while you do something else. If your wording leans one way, it's put neutrally first." : "Claude sharpens the question first. It won't give you the answer yet."}</span>
       </div>
     </div>
   );

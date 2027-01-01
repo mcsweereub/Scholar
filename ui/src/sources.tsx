@@ -54,6 +54,25 @@ export function Flags({ s }: { s: Pick<Source, "flags"> }) {
   );
 }
 
+const READING: Record<NonNullable<Source["reading"]>["level"], string> = {
+  full: "Full text read",
+  abstract: "Abstract only",
+  summary: "One-line summary only",
+  title: "Title only",
+  extract: "Page extract",
+};
+
+/** How much of the source a report read. */
+export function ReadingBadge({ s }: { s: Pick<Source, "reading"> }) {
+  if (!s.reading) return null;
+  const { level, note, via } = s.reading;
+  return (
+    <span className={`sch-badge sch-read-${level}`} title={via ? `Methods, results, limitations, funding and conflicts of interest, via ${via}` : note || undefined}>
+      {READING[level]}
+    </span>
+  );
+}
+
 export function citesPerYear(s: Pick<Source, "cited_by" | "year">, thisYear: number): string {
   if (s.cited_by == null) return "";
   const age = Math.max(1, thisYear - (s.year ?? thisYear) + 1);
@@ -131,8 +150,18 @@ export function SourcePanel({ s, thisYear, onClose, extra }: { s: Source; thisYe
         </p>
         <div className="sch-badges">
           <TierBadge s={s} />
+          <ReadingBadge s={s} />
           <Flags s={s} />
         </div>
+        {s.reading?.level === "full" ? (
+          <p className="sch-small">
+            Claude read parts of <ExtLink href={s.reading.url ?? ""}>the full paper</ExtLink> (methods, results, limitations, funding and conflicts of interest) via {s.reading.via}
+            {s.reading.version === "submitted" && ", in the version from before peer review"}
+            {s.reading.version === "accepted" && ", in the accepted manuscript version"}.
+          </p>
+        ) : (
+          s.reading?.note && <p className="sch-small">The full paper wasn't read: {s.reading.note}.</p>
+        )}
         <p className="sch-small sch-muted">{TIER_HINT[s.tier]}.</p>
         {a && (
           <div className="sch-appraisal">

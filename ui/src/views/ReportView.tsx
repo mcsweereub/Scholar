@@ -90,6 +90,11 @@ export function ReportView({ ctx }: { ctx: QCtx }) {
   const cites = (ids: string[]) => <Cites ids={ids} sources={byLabel} onOpen={setOpen} />;
   const used = d.sources.filter((s) => r.used.includes(s.label!));
   const unused = d.sources.filter((s) => !r.used.includes(s.label!));
+  const read = used.filter((s) => s.reading);
+  const full = read.filter((s) => s.reading!.level === "full").length;
+  const checks = r.checks;
+  const usage = r.usage;
+  const tokens = usage ? usage.input_tokens + usage.output_tokens : 0;
   const reworded = r.question.trim().toLowerCase() !== r.asked.trim().toLowerCase();
   const ch = r.changes;
 
@@ -174,7 +179,8 @@ export function ReportView({ ctx }: { ctx: QCtx }) {
         )}
         {found && (
           <p className="sch-facts sch-muted sch-small">
-            Based on abstracts, not full papers{r.newest && <> · newest source {published(r.newest.date)} {cites([r.newest.label])}</>}
+            {full ? `Read in full: ${full} of the ${read.length} sources used` : "Based on abstracts, not full papers"}
+            {r.newest && <> · newest source {published(r.newest.date)} {cites([r.newest.label])}</>}
           </p>
         )}
       </section>
@@ -287,8 +293,40 @@ export function ReportView({ ctx }: { ctx: QCtx }) {
             {found.total_found} found, {found.shortlisted} read, {r.used.length} used. {Math.max(0, found.total_found - found.shortlisted - found.excluded.length)} ranked too low to read and{" "}
             {found.excluded.length} left out as retracted or from a suspect journal.
           </p>
+          {checks && (
+            <>
+              <p>
+                Then each of the {checks.checked} claims was checked against the passages it cites: {checks.supported} held up, {checks.reworded} {checks.reworded === 1 ? "was" : "were"} reworded and{" "}
+                {checks.removed} removed.
+              </p>
+              {checks.changes.length > 0 && (
+                <details>
+                  <summary>What the check changed ({checks.changes.length})</summary>
+                  <ul className="sch-plain-list sch-small sch-mt sch-check-list">
+                    {checks.changes.map((x, i) => (
+                      <li key={i}>
+                        <span className="sch-badge">{x.action === "removed" ? "Removed" : "Reworded"}</span> {x.action === "removed" ? <s>{x.was}</s> : x.was} {cites(x.sources)}
+                        {x.now && (
+                          <div>
+                            <span className="sch-muted">Now:</span> {x.now}
+                          </div>
+                        )}
+                        {x.why && <div className="sch-muted">{x.why}</div>}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
+          )}
           <SearchDetails rep={found} dropped={syn?.dropped_citations} />
         </section>
+      )}
+      {usage && (
+        <p className="sch-muted sch-small">
+          This report used {usage.calls} Claude call{usage.calls === 1 ? "" : "s"}
+          {tokens > 0 && ` and ${tokens.toLocaleString("en-GB")} tokens (${usage.input_tokens.toLocaleString("en-GB")} in, ${usage.output_tokens.toLocaleString("en-GB")} out)`}.
+        </p>
       )}
       {open && <SourcePanel s={open} thisYear={thisYear} onClose={() => setOpen(null)} />}
     </div>

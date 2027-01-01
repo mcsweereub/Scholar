@@ -175,6 +175,8 @@ export interface Source {
   rank?: number;
   queries?: number[];
   appraisal?: Appraisal | null;
+  /** How much of it a report read; null on the study path and in reports from before this was recorded. */
+  reading?: { level: "full" | "abstract" | "summary" | "title" | "extract"; note: string; via?: string; url?: string; version?: string } | null;
   // in the library
   used_by?: number;
   topics?: string;
@@ -201,7 +203,7 @@ export interface ProviderReport {
 }
 
 export interface Research {
-  queries: { text: string; angle: "core" | "technical" | "contrasting" | "review"; found?: number; ran?: boolean }[];
+  queries: { text: string; angle: "core" | "technical" | "contrasting" | "review"; found?: number; ran?: boolean; round?: number }[];
   domains: string[];
   providers: Record<string, ProviderReport>;
   excluded: { title: string; doi: string; reason: string }[];
@@ -210,6 +212,9 @@ export interface Research {
   shortlisted: number;
   checked_updates: number;
   searched_at: string;
+  // a report's second round
+  first_gaps?: string[];
+  followed?: { title: string; doi: string; cites: number | null; cited_by: number | null; note: string } | null;
 }
 
 export type ConfidenceLevel = "none" | "low" | "medium" | "high";
@@ -241,6 +246,14 @@ export interface Report {
     also_found: number;
     before: { answer: string; confidence: ConfidenceLevel };
   } | null;
+  checks?: {
+    checked: number;
+    supported: number;
+    reworded: number;
+    removed: number;
+    changes: { action: "reworded" | "removed"; was: string; now: string; why: string; sources: string[] }[];
+  } | null;
+  usage?: { calls: number; input_tokens: number; output_tokens: number; steps: { step: string; input: number; output: number }[] } | null;
   at: string;
   checked_at: string;
 }

@@ -30,7 +30,7 @@ WIKI_API = "https://en.wikipedia.org/w/api.php"
 WIKI_SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 
 OPENALEX_SELECT = ("id,doi,display_name,publication_year,publication_date,type,primary_location,open_access,best_oa_location,"
-                   "cited_by_count,is_retracted,abstract_inverted_index,authorships,funders,citation_normalized_percentile")
+                   "locations,referenced_works,cited_by_count,is_retracted,abstract_inverted_index,authorships,funders,citation_normalized_percentile")
 S2_FIELDS = "title,authors,abstract,year,publicationDate,venue,citationCount,influentialCitationCount,publicationTypes,externalIds,openAccessPdf,tldr,journal"
 S2_TYPES = {"MetaAnalysis": "meta-analysis", "Review": "review", "ClinicalTrial": "clinical trial", "CaseReport": "case report",
             "Editorial": "editorial", "LettersAndComments": "letter", "Study": "study", "JournalArticle": "journal article"}
@@ -76,6 +76,45 @@ def openalex_abstract(inv: dict[str, list[int]] | None) -> str:
     return clean_text(" ".join(pos[i] for i in sorted(pos)))
 
 
+# Hosts OpenAlex links to that aren't the publisher's or an official repository's own copy, or that ask programs to
+# use another route: PubMed Central and Europe PMC pages (their API is used instead) and sites anyone can upload to.
+_NOT_OFFICIAL = ("researchgate.net", "academia.edu", "semanticscholar.org", "psu.edu", "scribd.com", "sci-hub", "libgen",
+                 "nih.gov", "europepmc.org", "ebi.ac.uk", "doaj.org")
+
+
+def openalex_copies(w: dict[str, Any]) -> list[dict[str, str]]:
+    """Free copies at the publisher, or in a repository that says which version or licence it holds."""
+    own_preprint = (w.get("type") or "").lower() == "preprint"
+    out: list[dict[str, str]] = []
+    for loc in [w.get("best_oa_location"), w.get("primary_location"), *(w.get("locations") or [])]:
+        if not loc or not loc.get("is_oa"):
+            continue
+        version = (loc.get("version") or "").removesuffix("Version")
+        publisher = ((loc.get("source") or {}).get("type") or "") in ("journal", "conference", "book series", "ebook platform")
+        if not (publisher or loc.get("license") or own_preprint or version in ("published", "accepted")):
+            continue
+        for url in (loc.get("pdf_url"), loc.get("landing_page_url")):
+            host = str(url or "").split("/")[2].lower() if str(url or "").startswith("https://") and url.count("/") >= 2 else ""
+            if not host or any(x in host for x in _NOT_OFFICIAL) or any(c["url"] == url for c in out):
+                continue
+            out.append({"url": url, "version": version, "host": (loc.get("source") or {}).get("display_name") or host})
+    return out[:6]
+
+
+def arxiv_id(*texts: str | None) -> str:
+    """The arXiv number in a link or DOI, without its version."""
+    for t in texts:
+        m = re.search(r"arxiv(?:\.org/(?:abs|pdf|html)/|\.)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})", t or "", re.I)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def openalex_id(value: Any) -> str:
+    m = re.search(r"W\d+$", str(value or ""))
+    return m.group(0) if m else ""
+
+
 def openalex_work(w: dict[str, Any]) -> Candidate:
     loc = w.get("primary_location") or {}
     src = loc.get("source") or {}
@@ -107,12 +146,38 @@ def openalex_work(w: dict[str, Any]) -> Candidate:
         hijacked=bool(src.get("is_suspected_hijacked")),
         funders=[f.get("display_name", "") for f in w.get("funders") or [] if f.get("display_name")],
         providers=["openalex"],
+        copies=openalex_copies(w),
+        arxiv_id=arxiv_id(doi, *(x.get("landing_page_url") for x in w.get("locations") or [] if x)),
+        openalex=openalex_id(w.get("id")),
+        refs=[i for i in map(openalex_id, w.get("referenced_works") or []) if i],
     )
 
 
 def openalex_search(f: Fetcher, query: str, n: int = 8, key: str = "") -> list[Candidate]:
     data = f.get(OPENALEX, {"search": query, "per_page": n, "select": OPENALEX_SELECT, "api_key": key or None})
     return _ranked([openalex_work(w) for w in (data.get("results") or [])[:n]])
+
+
+FOLLOW_REFS, FOLLOW_CITING = 100, 50
+
+
+def openalex_one(f: Fetcher, work_id: str, key: str = "") -> Candidate:
+    """One work's record, by "W123" or "doi:10.1/x" (free of charge)."""
+    return openalex_work(f.get(f"{OPENALEX}/{quote(work_id, safe='/()._-;:')}", {"select": OPENALEX_SELECT, "api_key": key or None}))
+
+
+def openalex_cited(f: Fetcher, ids: list[str], key: str = "") -> list[Candidate]:
+    """The works with these ids: what a review cites."""
+    data = f.get(OPENALEX, {"filter": "ids.openalex:" + "|".join(ids[:FOLLOW_REFS]), "per_page": FOLLOW_REFS,
+                            "select": OPENALEX_SELECT, "api_key": key or None})
+    return [openalex_work(w) for w in data.get("results") or []]
+
+
+def openalex_citing(f: Fetcher, work_id: str, key: str = "") -> list[Candidate]:
+    """The newest works that cite this one."""
+    data = f.get(OPENALEX, {"filter": f"cites:{work_id}", "sort": "publication_date:desc", "per_page": FOLLOW_CITING,
+                            "select": OPENALEX_SELECT, "api_key": key or None})
+    return [openalex_work(w) for w in data.get("results") or []]
 
 
 # -- Europe PMC ------------------------------------------------------------------------------------
@@ -144,12 +209,22 @@ def europepmc_record(r: dict[str, Any]) -> Candidate:
         oa_url=oa if r.get("isOpenAccess") == "Y" or oa else "",
         cited_by=r.get("citedByCount"),
         providers=["europepmc"],
+        pmcid=str(r.get("pmcid") or "") if r.get("isOpenAccess") == "Y" else "",
     )
 
 
 def europepmc_search(f: Fetcher, query: str, n: int = 8) -> list[Candidate]:
     data = f.get(EUROPEPMC, {"query": query, "format": "json", "resultType": "core", "pageSize": n})
     return _ranked([europepmc_record(r) for r in ((data.get("resultList") or {}).get("result") or [])[:n]])
+
+
+def europepmc_open_id(f: Fetcher, doi: str) -> str:
+    """The PMCID of the open-access copy Europe PMC holds of this DOI, or ""."""
+    if '"' in doi:
+        return ""
+    data = f.get(EUROPEPMC, {"query": f'DOI:"{doi}"', "format": "json", "resultType": "core", "pageSize": 3})
+    records = [europepmc_record(r) for r in (data.get("resultList") or {}).get("result") or []]
+    return next((c.pmcid for c in records if c.doi == norm_doi(doi) and c.pmcid), "")
 
 
 # -- Semantic Scholar ------------------------------------------------------------------------------
@@ -223,6 +298,7 @@ def arxiv_feed(xml: str) -> list[Candidate]:
             url=aid,
             oa_url=pdf,
             providers=["arxiv"],
+            arxiv_id=arxiv_id(aid),
         ))
     return out
 

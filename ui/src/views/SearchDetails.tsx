@@ -13,10 +13,34 @@ export function SearchDetails({ rep, dropped }: { rep: Research; dropped?: numbe
         {rep.queries.map((x, i) => (
           <li key={i}>
             <span className={`sch-badge sch-angle-${x.angle}`}>{ANGLE[x.angle] ?? x.angle}</span> {x.text}
+            {x.round === 2 && <span className="sch-muted"> · second round</span>}
             {x.ran === false ? <span className="sch-danger-text"> · failed</span> : x.found != null && <span className="sch-muted"> · {x.found} results</span>}
           </li>
         ))}
       </ul>
+      {rep.followed && (
+        <p className="sch-small sch-mt">
+          Then followed “{rep.followed.title}”
+          {rep.followed.note ? (
+            <span className="sch-danger-text"> · {rep.followed.note}</span>
+          ) : (
+            <span className="sch-muted">
+              {" "}
+              · {rep.followed.cites ?? 0} relevant papers it cites, {rep.followed.cited_by ?? 0} newer ones that cite it
+            </span>
+          )}
+        </p>
+      )}
+      {!!rep.first_gaps?.length && (
+        <>
+          <h4>What the first round left open</h4>
+          <ul className="sch-tight sch-small">
+            {rep.first_gaps.map((g, i) => (
+              <li key={i}>{g}</li>
+            ))}
+          </ul>
+        </>
+      )}
       <h4>Databases</h4>
       <table className="sch-table">
         <tbody>

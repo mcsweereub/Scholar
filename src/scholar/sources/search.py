@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import providers as P
-from .model import Candidate, dedupe, norm_doi, score
+from .model import Candidate, dedupe, norm_doi, norm_title, score
 from .net import Fetcher, FetchError
 
 PROVIDER_NAMES = {"openalex": "OpenAlex", "europepmc": "Europe PMC", "semanticscholar": "Semantic Scholar",
@@ -31,6 +31,8 @@ class Plan:
     queries: list[str]
     domains: list[str]
     orientation: str = ""
+    # Works found by following a review rather than by searching: (what they are, works), each ranked like a search.
+    seeds: list[tuple[str, list[Candidate]]] = field(default_factory=list)
 
 
 @dataclass
@@ -46,6 +48,12 @@ class Outcome:
     query_ran: list[bool] = field(default_factory=list)       # whether any research database answered that query
 
 
+def signature(c: Candidate) -> list[str]:
+    """Ways to recognise the same work later: its key and, for a distinctive title, the title."""
+    t = norm_title(c.title)
+    return [c.key, *([t] if len(t) >= 25 else [])]
+
+
 def choose_providers(domains: list[str], keys: dict[str, str]) -> dict[str, str]:
     """name -> "" (run) or a reason it's skipped."""
     d = set(domains)
@@ -59,7 +67,9 @@ def choose_providers(domains: list[str], keys: dict[str, str]) -> dict[str, str]
 
 
 def run(fetcher: Fetcher, plan: Plan, *, keys: dict[str, str], this_year: int, per_query: int = 8,
+        shortlist: int = SHORTLIST, already: list[Candidate] | None = None,
         note: Callable[[str], None] = lambda _m: None, cancelled: Callable[[], bool] = lambda: False) -> Outcome:
+    """`already`: works Claude has, which aren't shortlisted again (a report's second round)."""
     chosen = choose_providers(plan.domains, keys)
     report: dict[str, dict[str, Any]] = {n: {"status": "skipped", "found": 0, "note": why}
                                          for n, why in chosen.items() if why}
@@ -106,28 +116,33 @@ def run(fetcher: Fetcher, plan: Plan, *, keys: dict[str, str], this_year: int, p
             report[name]["note"] = f"{len(errs)} of {n} searches failed: {errs[-1]}"
     if cancelled():
         return Outcome([], [], report)
+    for i, (_, works) in enumerate(plan.seeds):
+        for c in works:
+            c.queries = [len(plan.queries) + i]
+        found += works
 
     merged = dedupe(found)
+    have = {k for c in already or [] for k in signature(c)}
     excluded = [{"title": c.title, "doi": c.doi, "reason": "retracted" if c.retracted else "journal suspected hijacked"}
                 for c in merged if c.retracted or c.hijacked]
-    pool_ = [c for c in merged if not (c.retracted or c.hijacked)]
+    pool_ = [c for c in merged if not (c.retracted or c.hijacked or have & set(signature(c)))]
     ranked = sorted(pool_, key=lambda c: score(c, this_year), reverse=True)
 
     picked: list[Candidate] = []
     research = [c for c in ranked if c.venue_type != "web"]
-    for qi in range(len(plan.queries)):
+    for qi in range(len(plan.queries) + len(plan.seeds)):
         for c in [c for c in research if qi in c.queries][:PER_QUERY_RESERVED]:
             if c not in picked:
                 picked.append(c)
     webs = 0
     for c in ranked:
-        if len(picked) >= SHORTLIST:
+        if len(picked) >= shortlist:
             break
         if c in picked or (c.venue_type == "web" and webs >= WEB_MAX):
             continue
         webs += c.venue_type == "web"
         picked.append(c)
-    picked = picked[:SHORTLIST]
+    picked = picked[:shortlist]
 
     # Retractions, corrections and expressions of concern for the shortlist (Crossref, incl. Retraction Watch).
     note(f"Checking {len(picked)} sources for retractions and corrections")

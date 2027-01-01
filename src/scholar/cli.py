@@ -99,7 +99,7 @@ def _show_report(args: argparse.Namespace, store: Store, q: dict[str, Any], **ex
     data = {**_q_row(q), "question_id": q["id"], **extra, "report": rep or None,
             "evidence": {k: syn.get(k) for k in ("findings", "disagreements", "opposing_view", "gaps")} if syn else None,
             "search": q["research"],
-            "sources": [{k: s[k] for k in ("label", "title", "authors", "year", "venue", "tier", "funders", "flags", "doi", "url")}
+            "sources": [{k: s[k] for k in ("label", "title", "authors", "year", "venue", "tier", "funders", "flags", "doi", "url", "reading")}
                         for s in sources]}
     text = report.to_text(q, sources) if rep else f"{q['title']}\nNo report yet."
     _out(args, data, f"{text}\n\n{_link('question:' + str(q['id']))}")
