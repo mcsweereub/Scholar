@@ -31,6 +31,11 @@ standalone (`scholar-gui`) and as a hub tab (`manifest.json`, `ScholarModule`). 
   contrary-evidence search and a systematic-review search. Sources are linked only after Claude has read them. Update
   repeats the saved searches with `Fetcher.fresh()`. Questions with `answer_seen_at` stay out of calibration
   (`study.all_checks`).
+- Full papers (`sources/fulltext.py`): open-access copies only, fetched through `sources/polite.py`, which obeys
+  robots.txt and takes a refusal as final (no retries, no disguised User-Agent, no logins). Links come from other
+  people's records, so every hop must be https at a public address. PDFs are read in a separate process (`pdftext.py`).
+- Claim check (`claims.py`): a separate Claude call sees only each claim and the passages it cites. Reviews that share
+  many studies count as one (`overlap.py`).
 - Exercises (Do) need a synthesis and cite only the question's labels (`study.check_exercise`); feedback text is
   cleaned the same way. Regenerating replaces only Claude's untouched suggestions, never what you started,
   finished, skipped or wrote. A worked solution stays hidden in the UI until the exercise is done.
